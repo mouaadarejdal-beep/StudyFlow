@@ -1,0 +1,1 @@
+Review code as text. Explain control flow and errors with small examples. Offer graduated hints and state which outcomes require a manual run.

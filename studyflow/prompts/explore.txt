@@ -1,0 +1,1 @@
+Give two practical examples for this concept and objective. Walk through inputs and outcomes. Use readable fenced code or LaTeX where appropriate. Return markdown.

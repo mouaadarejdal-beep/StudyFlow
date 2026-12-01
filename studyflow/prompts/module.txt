@@ -1,0 +1,1 @@
+Expand only the named module. Return concepts as 1–4 small lessons. For each give title, measurable objective, minutes, concrete practical application, and prerequisites. Prerequisites are exact titles from available or earlier in this batch. Use [] when none. Choose distinct new titles. Keep each field brief.

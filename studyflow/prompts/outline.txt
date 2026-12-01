@@ -1,0 +1,1 @@
+Design a compact, ordered curriculum for this learner's objective, background, time budget and depth. Return modules as 1–5 distinct short module titles, foundational topics first.

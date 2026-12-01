@@ -1,0 +1,1 @@
+Teach the named concept to this learner. Give a clear mental model, a worked example, and one common misunderstanding. Use Markdown with fenced code for programming and $...$ or $$...$$ for mathematics. Return markdown.

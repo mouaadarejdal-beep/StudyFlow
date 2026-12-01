@@ -1,0 +1,1 @@
+Explain the supplied planner decision briefly in Markdown. Suggest a concrete activity within the time budget tied to the objective and recent difficulty. Preserve the selected concept and do not invent progress. Return markdown.
