@@ -155,6 +155,10 @@ try {
     await stop();
     await start(2, until);
     await go(hash);
+    await wait(
+      'location.href === ' + JSON.stringify(origin + '/' + hash) + ' && document.readyState === "complete"',
+      'Rollback note URL did not finish loading',
+    );
     await send('Page.reload');
     await value('V2 saved version');
     assert.equal(await evaluate('localStorage.getItem(' + JSON.stringify(legacy) + ')'), legacyDraft);
