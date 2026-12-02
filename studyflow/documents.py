@@ -74,12 +74,12 @@ def ingest(db, name, blob, sid=None, cid=None):
     return did
 
 
-def analyze(db, ai, chunk_id):
+def analyze(db, ai, chunk_id, *, write=None):
     chunk = one(db, "SELECT * FROM chunks WHERE id=?", chunk_id)
     if chunk["analysis"]:
         return json.loads(chunk["analysis"])
     result = ai.generate("document", {"quoted_excerpt": chunk["content"]})
-    with db:
+    with (db if write is None else write):
         db.execute(
             "UPDATE chunks SET analysis=? WHERE id=?", (json.dumps(result), chunk_id)
         )

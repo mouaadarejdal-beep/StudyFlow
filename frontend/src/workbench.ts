@@ -23,7 +23,7 @@ export const motionModes = ['System', 'Balanced', 'Reduced'] as const;
 export type Motion = typeof motionModes[number];
 export const motionSetting = (value: unknown): Motion => motionModes.find(m => m === value) || 'System';
 export function jobLabel(state: string) {
-  return ({ queued: 'Queued', running: 'Running', done: 'Completed', failed: 'Failed', cancelled: 'Cancelled' } as Record<string, string>)[state] || state;
+  return ({ queued: 'Queued', running: 'Running', done: 'Completed', failed: 'Failed', cancelled: 'Cancelled', partial: 'Partially completed' } as Record<string, string>)[state] || state;
 }
 
 export function readEditors(wid: number) {

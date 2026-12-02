@@ -156,10 +156,10 @@ def validate_call(db, wid, role, tool, payload):
     return args
 
 
-def execute(db, wid, jid, role, tool, payload):
+def execute(db, wid, jid, role, tool, payload, *, write=None):
     try:
         args = validate_call(db, wid, role, tool, payload)
-        with db:
+        with (db if write is None else write):
             if tool in READ:
                 result = read(db, wid, tool, args)
                 status = "read"

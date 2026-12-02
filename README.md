@@ -2,6 +2,22 @@
 
 StudyFlow is a local computer science study workspace. V2 adds a React and TypeScript desktop interface and a FastAPI backend to the existing learning, assessment and document services. Notes, tasks, resources, saved lessons, objective grading, review scheduling, visualization and focus timers work offline. Generation uses your installed Qwen3:4b model through Ollama.
 
+## Launch StudyFlow Studio V3
+
+Stop the V2 launcher, then use the same browser profile and URL you used for V2:
+
+```bash
+./launch_v3.sh
+```
+
+Open **http://127.0.0.1:5173**. V3 uses the same dependencies as V2 and creates **data/studyflow-v3.db** from a consistent copy of **data/studyflow-v2.db**. Set `STUDYFLOW_V2_DB` to choose another source or `STUDYFLOW_V3_DB` to choose another destination. The initial upgrade preserves saved study history and imported files. Use **Recoverable drafts** in the note editor to review a copied V2 draft. V3 keeps its drafts under a separate browser storage key.
+
+To roll back, stop V3 and run `./launch_v2.sh` with the original V2 database and browser URL. Work created after switching stays in V3. The [original V2 source](https://github.com/mouaadarejdal-beep/StudyFlow/tree/42b1ef309c2ad07e7c007f09ae9a81024a125dda) is available if you need to roll back the application code as well.
+
+Generation cancellation respects saved study records. Exam correction resumes from completed items, and the note editor can keep both versions when a draft conflicts with a saved revision. Saved lessons, notes and objective grading remain available while Ollama is offline. See the [V3 decision log](docs/v3-decisions.md).
+
+Run `node scripts/verify_v3.mjs` to exercise the V2-to-V3 upgrade, note recovery, study workflow, and rollback in Chrome using temporary workspaces and a temporary browser profile.
+
 ## Launch V2
 
 On this Fedora machine the project-local Python environment, frontend packages and production bundle have been prepared. From a normal terminal run:

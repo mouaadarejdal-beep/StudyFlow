@@ -160,7 +160,7 @@ class JobResponse(Model):
     wid: int
     kind: str
     params: str
-    state: Literal["queued", "running", "cancelled", "failed", "done"]
+    state: Literal["queued", "running", "cancelled", "failed", "done", "partial"]
     partial: str
     sources: str
     result: str

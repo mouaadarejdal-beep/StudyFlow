@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, fileIdentity, download, persist, Row, stored } from './core';
+import type { NoteDraftStore, NoteRecord } from './noteDrafts';
 import { Empty, Item, makeNote, Markdown, Section, Title, useData, useW } from './shared';
 
 export function Notebook({ code }: {
@@ -57,100 +58,28 @@ function GitProject() {
 export function NoteEditor({ id }: {
   id: number;
 }) {
-  const w = useW(), r = useData(w.base + '/notes/' + id);
-  return r.value ? <Editor key={w.wid + ':' + id} server={r.value} /> : <Empty>{r.error || 'Opening file…'}</Empty>;
+  const w = useW(), r = useData<NoteRecord>(w.base + '/notes/' + id, w.tick);
+  return r.value && w.drafts ? <Editor key={w.wid + ':' + id} server={r.value} drafts={w.drafts} /> : <Empty>{r.error || 'Opening file…'}</Empty>;
 }
 
-function Editor({ server }: {
-  server: Row;
+function Editor({ server, drafts }: {
+  server: NoteRecord;
+  drafts: NoteDraftStore;
 }) {
   const w = useW(),
     path = w.base + '/notes/' + server.id,
-    key = 'draft' + path,
-    saved = useRef(stored<Row | null>(key, null)),
-    [data, set] = useState<Row>(saved.current || server),
-    [status, report] = useState(saved.current ? 'Recovered local draft' : 'Saved'),
+    session = useMemo(() => drafts.open(path, server, w.reload), [drafts, path]),
+    { note: data, status, dirty, conflict, error } = useSyncExternalStore(session.subscribe, session.snapshot),
     [mode, view] = useState('Edit'),
     [runIn, stdin] = useState(''),
     [runOut, stdout] = useState(''),
     [seq, bump] = useState(0);
-  const ref = useRef(data),
-    version = useRef(data.version),
-    dirty = useRef(!!saved.current),
-    saving = useRef(false),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    alive = useRef(true),
-    selection = useRef(''),
-    editor = useRef<HTMLTextAreaElement>(null),
-    conflicted = useRef(false);
+  const selection = useRef(''), editor = useRef<HTMLTextAreaElement>(null);
   const runs = useData<Row[]>(data.language ? path + '/runs' : '', seq);
-  function editable(d: Row) {
-    const { title, body, folder, tags, language, concept_id, resource_id, anchor } = d;
-    return { title, body, folder, tags, language, concept_id, resource_id, anchor, version: version.current };
-  }
-  async function flush() {
-    if (saving.current || !dirty.current || conflicted.current)
-      return;
-    saving.current = true;
-    if (alive.current) report('Saving…');
-    try {
-      while (dirty.current) {
-        const snap = ref.current;
-        const r = await api(path, 'PUT', editable(snap));
-        version.current = r.version;
-        if (ref.current === snap) {
-          dirty.current = false;
-          w.draftChange?.(server.id, false);
-          localStorage.removeItem('studyflow:' + key);
-        }
-        else
-          persist(key, { ...ref.current, version: r.version });
-      }
-      if (alive.current)
-        report('Saved');
-      w.reload();
-    }
-    catch (e) {
-      conflicted.current = String(e).includes('newer revision');
-      if (alive.current)
-        report(String(e));
-      else
-        w.error(e);
-    }
-    finally {
-      saving.current = false;
-    }
-  }
-  function update(patch: Row) {
-    const next = { ...ref.current, ...patch };
-    ref.current = next;
-    set(next);
-    if (!dirty.current) w.draftChange?.(server.id, true);
-    dirty.current = true;
-    report('Editing');
-    persist(key, { ...next, version: version.current });
-    clearTimeout(timer.current);
-    timer.current = setTimeout(flush, 550);
-  }
-  useEffect(() => {
-    alive.current = true;
-    w.select({ note_id: server.id });
-    if (dirty.current)
-      void flush();
-    const unload = (e: BeforeUnloadEvent) => {
-      if (dirty.current) {
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', unload);
-    return () => {
-      alive.current = false;
-      clearTimeout(timer.current);
-      void flush();
-      window.removeEventListener('beforeunload', unload);
-    };
-  }, []);
+  const recovery = dirty ? [] : drafts.list(path).filter(item => item.key !== session.key);
+  const busy = status === 'Saving…' || status === 'Saving copy…';
+  useEffect(() => { w.select({ note_id: server.id }); }, []);
+  useEffect(() => { session.setSaved(server); }, [server, session]);
   const action = (prompt: string, role = 'Tutor', propose = false) => {
     const el = editor.current;
     const selected = el ? el.value.slice(el.selectionStart, el.selectionEnd).slice(0, 2400) : selection.current;
@@ -163,19 +92,29 @@ function Editor({ server }: {
     </Title>
     <div className="toolbar">
       {['Edit', 'Preview'].map(t => <button className={t === mode ? 'active' : ''} key={t} onClick={() => view(t)}>{t}</button>)}
-      <small role="status" data-saved={status === 'Saved'} className={status.startsWith('Error') ? 'err' : 'editor-save'}>{status}</small>
+      <small role="status" data-saved={!dirty} className={error ? 'err' : 'editor-save'}>{status}</small>
     </div>
-    {status.startsWith('Error') && <div className="warning">
-      <button onClick={() => download(data.title + '.md', data.body)}>Download draft</button>
-      <button
-        onClick={async () => {
-          const newest = await api(path);
-          if (!confirm('Replace the current server revision with your local draft?'))
-            return;
-          version.current = newest.version;
-          conflicted.current = false;
-          void flush();
-        }}>Review and retry save</button>
+    {recovery.length > 0 && <Section name="Recoverable drafts">
+      {recovery.map(item => <Item key={item.key} icon="note" title={item.note.title}
+        detail={'Base revision ' + item.note.version + ' · ' + item.note.updated_at}
+        aria-label={'Review draft of ' + item.note.title} click={() => session.review(item, server)} end="Review draft" />)}
+    </Section>}
+    {error && <p className="warning" role="status">{error}</p>}
+    {conflict && <Section name="Resolve revision conflict">
+      <details><summary>Saved revision {conflict.version} · {conflict.title}</summary><pre>{conflict.body}</pre></details>
+      <div className="toolbar wrap">
+        <button disabled={busy} onClick={() => void session.keepBoth()}>Keep both versions</button>
+        <button disabled={busy} onClick={() => {
+          if (confirm('Replace the saved revision with this draft?')) void session.flush(true);
+        }}>Replace saved revision</button>
+        <button disabled={busy} onClick={() => {
+          if (confirm('Use the saved revision and dismiss this draft?')) session.useSaved();
+        }}>Use saved revision</button>
+      </div>
+    </Section>}
+    {dirty && <div className="toolbar wrap">
+      {!conflict && <button disabled={busy} onClick={() => void session.flush()}>{error ? 'Retry save' : 'Save draft'}</button>}
+      <button onClick={() => download(data.language ? data.title : data.title + '.md', data.body)}>Download draft</button>
     </div>}
     {mode === 'Edit' ? <textarea
       className={'editor ' + (data.language ? 'mono' : '')}
@@ -186,7 +125,7 @@ function Editor({ server }: {
       value={data.body}
       maxLength={100000}
       placeholder={data.language ? 'Write your program…' : 'Start writing in Markdown…'}
-      onChange={e => update({ body: e.target.value })}
+      onChange={e => session.update({ body: e.target.value })}
       onSelect={e => {
         const el = e.currentTarget;
         selection.current = el.value.slice(el.selectionStart, el.selectionEnd).slice(0, 2400);
@@ -201,12 +140,12 @@ function Editor({ server }: {
     <details>
       <summary>File details and links</summary>
       <div className="fields">
-        {['title', 'folder', 'tags', 'anchor'].map(k => <label key={k}>{k}<input value={data[k]} onChange={e => update({ [k]: e.target.value })} /></label>)}
-        <label>Linked concept<select value={data.concept_id || ''} onChange={e => update({ concept_id: +e.target.value || null })}>
+        {(['title', 'folder', 'tags', 'anchor'] as const).map(k => <label key={k}>{k}<input value={data[k]} onChange={e => session.update({ [k]: e.target.value })} /></label>)}
+        <label>Linked concept<select value={data.concept_id || ''} onChange={e => session.update({ concept_id: +e.target.value || null })}>
           <option value="">None</option>
           {w.data.concepts.map((c: Row) => <option key={c.id} value={c.id}>{c.title}</option>)}
         </select></label>
-        <label>Linked resource<select value={data.resource_id || ''} onChange={e => update({ resource_id: +e.target.value || null })}>
+        <label>Linked resource<select value={data.resource_id || ''} onChange={e => session.update({ resource_id: +e.target.value || null })}>
           <option value="">None</option>
           {w.data.resources.map((r: Row) => <option key={r.id} value={r.id}>{r.title}</option>)}
         </select></label>

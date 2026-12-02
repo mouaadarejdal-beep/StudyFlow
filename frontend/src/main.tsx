@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, companionAnswer, fileIdentity, openTab, persist, Row, stored, Tab, tabKey } from './core';
 import { Ctx, Dialog, Empty, FormDialog, Item, makeNote, Markdown, newModule, newTask, Section, Title, useData, useW, Workspace } from './shared';
 import { Notebook, NoteEditor, Library, Reader } from './writing';
+import { NoteDraftStore, type StorageScope } from './noteDrafts';
 import { editConcept, Learning, ConceptView, Knowledge, Revision, Exams, ExamView } from './study';
 import { Planner, Labs } from './labs';
 import { Glyph, Icon, IconButton, Overlay, Splitter } from './ui';
@@ -21,6 +22,8 @@ const icons: Record<string, Glyph> = {
 };
 const roles = ['Tutor', 'Research assistant', 'Programming tutor', 'Assessment generator', 'Study planner', 'Knowledge organizer'];
 const templates = ['University subject', 'Concept study', 'Learning project', 'Programming project', 'Exam preparation', 'Independent research'];
+const noDraftSubscription = () => () => {};
+const emptyDraftSnapshot = () => 0;
 
 // A deep link should follow the current editor when the student navigates away.
 function syncEditorLink(wid: number, tab: Tab) {
@@ -73,17 +76,28 @@ function App() {
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, [drawer, narrow, focus]);
   const [layout, setLayout] = useState(() => readEditors(wid));
-  const [drafts, setDrafts] = useState<Record<string, boolean>>({});
-  const dirtyKey = (id: number) => wid + '.' + id;
-  const draftChange = (id: number, dirty: boolean) => setDrafts(old => ({ ...old, [dirtyKey(id)]: dirty }));
-  const isDirty = (t: Tab) => t.kind === 'note' && !!t.id && (drafts[dirtyKey(t.id)] ??
-    localStorage.getItem('studyflow:draft/workspaces/' + wid + '/notes/' + t.id) !== null);
+  const storage = useData<StorageScope>('/storage');
+  const drafts = useMemo(() => storage.value ? new NoteDraftStore(storage.value) : undefined, [storage.value]);
+  useSyncExternalStore(drafts?.subscribe || noDraftSubscription, drafts?.snapshot || emptyDraftSnapshot);
+  useEffect(() => {
+    if (!drafts) return;
+    drafts.importLegacy();
+    const unload = (e: BeforeUnloadEvent) => {
+      if (drafts.hasUnsaved()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', unload);
+    return () => window.removeEventListener('beforeunload', unload);
+  }, [drafts]);
+  const isDirty = (t: Tab) => t.kind === 'note' && !!t.id && !!drafts?.isDirty('/workspaces/' + wid + '/notes/' + t.id);
   const list = useData<Row[]>('/workspaces', tick), spaces = list.value || [], base = '/workspaces/' + wid;
   const snapshot = useData(wid ? base : '', tick), data = snapshot.value;
   const [ai, setAI] = useState('Checking…');
   const active = layout.active;
   const reload = () => refresh(v => v + 1);
-  const pending = !!data?.jobs?.some((j: Row) => ['queued', 'running'].includes(j.state));
+  const pending = !!data?.jobs_pending;
   useEffect(() => {
     if (!pending)
       return;
@@ -213,6 +227,10 @@ function App() {
     });
   };
   const job = async (p: Row) => {
+    if (ai !== 'Checking…' && ai !== 'Ready' && p.kind !== 'grade') {
+      notice('New generation is unavailable. Start local Ollama with Qwen3:4b to generate study content.');
+      return;
+    }
     const r = await api(base + '/jobs', 'POST', p);
     setJob(r.id);
     panel(true);
@@ -227,7 +245,7 @@ function App() {
     askState({ prompt, role, proposal, serial: Date.now() });
     panel(true);
   };
-  const w: Workspace = { draftChange, wid, base, data: data || {}, tick, reload, open, form, error, job, select, ask };
+  const w: Workspace = { drafts, wid, base, data: data || {}, tick, reload, open, form, error, job, select, ask };
   const manage = () => {
     if (!data)
       return;
@@ -279,7 +297,7 @@ function App() {
       className={['app', explorer ? 'with-explorer' : '', right ? 'with-ai' : '', focus ? 'focused' : ''].join(' ')}
       style={{ '--explorer': panels.explorerWidth + 'px', '--panel': panels.companionWidth + 'px' } as React.CSSProperties}>
       <header className="top">
-        <div className="brand"><Icon name="studio" /><span>StudyFlow <b>Studio</b></span></div>
+        <div className="brand"><Icon name="studio" /><span>StudyFlow <b>Studio{storage.value?.version === 3 ? ' V3' : ''}</b></span></div>
         <span className="divider" />
         <span className="workspace-name" dir="auto">{data?.workspace.name}</span>
         <button className="searchbar" aria-label="Search workspace and commands" onClick={() => setPalette(true)}><Icon name="search"/><span>Search workspace</span><kbd>{shortcut}</kbd></button>
@@ -331,11 +349,6 @@ function App() {
       </aside>
       <main inert={narrow && !!drawer && !focus}>
         <EditorTabs tabs={layout.tabs} active={active} open={open} dirty={isDirty} close={t => {
-          if (isDirty(t)) {
-            open(t);
-            notice('This file has unsaved changes. Wait for autosave or retry in the editor.');
-            return;
-          }
           const index = layout.tabs.findIndex(x => tabKey(x) === tabKey(t));
           const tabs = layout.tabs.filter(x => tabKey(x) !== tabKey(t));
           const next = tabKey(active) === tabKey(t) ? tabs[Math.min(index, tabs.length - 1)] : active;
@@ -345,7 +358,8 @@ function App() {
           requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.editor-tab[aria-current]')?.focus());
         }}/>
         <div className="canvas" tabIndex={-1} key={wid + tabKey(active)}>
-          {list.error || snapshot.error ? <Empty>{list.error || snapshot.error} <button onClick={reload}>Retry</button></Empty> : !list.value ? <Empty>Opening workspace…</Empty> : !wid ? <>
+          {drafts?.importError && <p className="warning" role="status">{drafts.importError} <button onClick={() => drafts.importLegacy()}>Retry draft import</button></p>}
+          {list.error || snapshot.error || storage.error ? <Empty>{list.error || snapshot.error || storage.error} <button onClick={storage.error ? () => location.reload() : reload}>Retry</button></Empty> : !list.value || !drafts ? <Empty>Opening workspace…</Empty> : !wid ? <>
             <Title eyebrow="Workspace explorer" title="Open your first workspace" />
             <Empty>Create a workspace to organize your first subject or project.<p><button className="primary" onClick={createSpace}>＋ Create workspace</button></p></Empty>
           </> : !data ? <p>Opening workspace…</p> : <View tab={active} manage={manage} jump={jump} />}
@@ -710,7 +724,9 @@ function Companion({ ctx, jid, setJob, asking, status, visible, model, close }: 
           <small>This generation stored its output as a single message.</small><Markdown text={result}/>
           <button onClick={() => makeNote(w, {body: result})}>Save to notes</button>
         </details>}
-        {!original && result !== null && (typeof result === 'string' ? <Markdown text={result} /> : <pre>{JSON.stringify(result, null, 2)}</pre>)}
+        {item.kind === 'grade' && result?.remaining != null
+          ? <p>{result.graded} graded this run. {result.remaining} remaining. {params.exam_id && <button onClick={() => w.open({ kind: 'exam', id: params.exam_id, title: 'Exam attempt' })}>Open exam</button>}</p>
+          : !original && result !== null && (typeof result === 'string' ? <Markdown text={result} /> : <pre>{JSON.stringify(result, null, 2)}</pre>)}
         {!original && typeof result === 'string' && !!result.trim() && item.state === 'done' && <button onClick={() => makeNote(w, { body: result })}>Save to notes</button>}
         {JSON.parse(item.sources).length > 0 && <details>
           <summary>Sources used</summary>

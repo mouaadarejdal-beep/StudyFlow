@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Icon, Overlay, type Glyph } from './ui';
 import { api, Row, Tab } from './core';
+import type { NoteDraftStore } from './noteDrafts';
 
 export type Field = {
   name: string;
@@ -28,7 +29,7 @@ export type Workspace = {
   base: string;
   data: Row;
   tick: number;
-  draftChange?: (id: number, dirty: boolean) => void;
+  drafts?: NoteDraftStore;
   reload: () => void;
   open: (tab: Tab, wid?: number, chunkId?: number) => void;
   form: (d: Dialog) => void;

@@ -465,16 +465,18 @@ export function ExamView({ id }: {
   const w = useW(),
     path = w.base + '/exams/' + id,
     { value: e } = useData(path, w.tick),
-    [now, time] = useState(Date.now() / 1000);
+    [now, time] = useState(Date.now() / 1000),
+    [saving, setSaving] = useState(0),
+    [submitting, setSubmitting] = useState(false);
   useEffect(() => {
     const t = setInterval(() => time(Date.now() / 1000), 1000);
     return () => clearInterval(t);
   }, []);
   if (!e)
     return <Empty>Loading exam…</Empty>;
-  const left = e.minutes && e.started ? Math.max(0, Math.ceil(e.started + e.minutes * 60 - now)) : null,
-    closed = !!e.finished || left === 0,
-    ungraded = e.items.some((q: Row) => q.answer && q.score == null);
+  const left = e.deadline === null ? null : Math.max(0, Math.ceil(e.deadline - now)),
+    closed = e.closed || left === 0,
+    correcting = ['queued', 'running'].includes(e.correction?.state);
   return <>
     <Title title={e.title} eyebrow="Exam attempt" />
     {!e.started ? <button className="primary" onClick={async () => {
@@ -482,19 +484,34 @@ export function ExamView({ id }: {
       w.reload();
     }}>Start {e.minutes ? e.minutes + ' minute' : 'untimed'} exam</button> : <>
       <p>{e.finished ? 'Submitted' : left === null ? 'Untimed' : left + ' seconds remaining'}</p>
-      {e.items.map((q: Row, i: number) => <ExamItem key={q.qid} q={q} path={path} n={i + 1} closed={closed} />)}
-      {(!e.finished || ungraded) && <button
+      {e.items.map((q: Row, i: number) => <ExamItem key={q.qid} q={q} n={i + 1} closed={closed} save={async answer => {
+        setSaving(count => count + 1);
+        try {
+          await api(path + '/answers/' + q.qid, 'PUT', answer);
+        } finally {
+          setSaving(count => count - 1);
+        }
+      }} />)}
+      {correcting && <p role="status">Correcting saved answers…</p>}
+      {!correcting && !e.corrected && e.correction?.error && <p className="err" role="status">{e.correction.error}</p>}
+      {(!e.finished || !e.corrected) && !correcting && <button
         className="primary"
+        disabled={saving > 0 || submitting}
         onClick={async () => {
-          const j = await api(path + '/finish', 'POST');
-          w.reload();
-          w.error('Submitted for correction · job #' + j.id);
+          setSubmitting(true);
+          try {
+            const j = await api(path + '/finish', 'POST');
+            w.reload();
+            w.error('Submitted for correction · job #' + j.id);
+          } finally {
+            setSubmitting(false);
+          }
         }}>
         {e.finished ? 'Retry correction' : 'Submit saved answers'}
       </button>}
-      {e.finished && !ungraded && <Section name="Performance">
-        <h2>{Math.round(e.items.reduce((s: number, q: Row) => s + (q.score || 0), 0) / e.items.length)}%</h2>
-        <p>{e.items.filter((q: Row) => q.answer).length} of {e.items.length} answered</p>
+      {e.corrected && <Section name="Performance">
+        <h2>{e.items.length ? Math.round(e.items.reduce((s: number, q: Row) => s + (q.score || 0), 0) / e.items.length) : 0}%</h2>
+        <p>{e.answered} of {e.items.length} answered</p>
         <button
           onClick={() => w.ask('Propose a revision session based on recent assessment mistakes.', 'Study planner', true)}>Draft revision session</button>
       </Section>}
@@ -502,25 +519,32 @@ export function ExamView({ id }: {
   </>;
 }
 
-function ExamItem({ q, path, n, closed }: {
+function ExamItem({ q, n, closed, save }: {
   q: Row;
-  path: string;
   n: number;
   closed: boolean;
+  save: (answer: string) => Promise<void>;
 }) {
-  const [a, set] = useState(q.answer), [msg, report] = useState('');
+  const [a, set] = useState(q.answer || ''), [msg, report] = useState(''), [busy, setBusy] = useState(false);
   return <section>
     <small>Question {n} · {q.kind}</small>
     <Markdown text={q.prompt} />
-    {closed ? <><pre>{q.answer || 'Unanswered'}</pre>{q.score != null && <p>{q.score}% · {q.method} · {q.feedback}</p>}</> : <>
+    {closed ? <><pre>{q.answer?.trim() ? q.answer : 'Unanswered'}</pre>{q.score != null && <p>{q.score}% · {q.method} · {q.feedback}</p>}</> : <>
       <Answer q={q} value={a} set={v => {
         set(v);
         report('Unsaved');
       }} />
-      <button onClick={async () => {
-        await api(path + '/answers/' + q.qid, 'PUT', a);
-        report('Saved');
-      }}>Save answer</button>
+      <button disabled={busy} onClick={async () => {
+        setBusy(true);
+        try {
+          await save(a);
+          report('Saved');
+        } catch (error) {
+          report(String(error));
+        } finally {
+          setBusy(false);
+        }
+      }}>{busy ? 'Saving…' : 'Save answer'}</button>
       <small>{msg}</small>
     </>}
   </section>;
