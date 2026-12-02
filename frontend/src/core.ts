@@ -82,6 +82,14 @@ export function stored<T>(key: string, fallback: T): T {
 }
 
 export function persist(key: string, value: unknown) { localStorage.setItem('studyflow:' + key, JSON.stringify(value)); }
+export class HttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 export async function api<T = Row>(path: string, method = 'GET', data?: unknown): Promise<T> {
   const r = await fetch('/api' + path, {
     method,
@@ -90,7 +98,7 @@ export async function api<T = Row>(path: string, method = 'GET', data?: unknown)
   });
   if (!r.ok) {
     const e = await r.json().catch(() => ({ detail: r.statusText }));
-    throw Error(typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail));
+    throw new HttpError(r.status, typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail));
   }
   return r.json();
 }

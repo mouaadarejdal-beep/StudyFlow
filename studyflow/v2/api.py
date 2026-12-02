@@ -16,25 +16,28 @@ from studyflow.ai import Ollama
 from studyflow.db import one, rows
 
 from . import models as m
-from . import readers, tools
+from . import exams, readers, tools
 from .queue import Queue, WorkspaceEngine
-from .store import add_workspace, connect, initialize, scoped, state, workspace
+from .store import add_workspace, connect, initialize, path, scoped, state, v2_path, workspace
+from .upgrade import STORAGE_SETTING, upgrade
 
 
 @asynccontextmanager
 async def lifespan(app):
-    path = initialize()
-    with closing(connect(path)) as db:
+    target = upgrade(path(), v2_path()) if os.environ.get("STUDYFLOW_V3_DB") else initialize()
+    with closing(connect(target)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-    app.state.queue = Queue(path)
+    app.state.queue = Queue(target)
     app.state.queue.start()
-    yield
-    app.state.queue.close()
+    try:
+        yield
+    finally:
+        app.state.queue.close()
 
 
 app = FastAPI(
     title="StudyFlow Local Workspace",
-    version="2",
+    version="3" if os.environ.get("STUDYFLOW_V3_DB") else "2",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -93,6 +96,12 @@ W = "/api/workspaces/{wid}"
 @app.get("/api/status")
 def status():
     return {"model": "qwen3:4b", "status": Ollama().status()}
+
+
+@app.get("/api/storage")
+def storage(db: DB):
+    setting = one(db, "SELECT value FROM settings WHERE key=?", STORAGE_SETTING)
+    return dict(json.loads(setting["value"]), version=3) if setting else {"scope": "", "importV2": False, "version": 2}
 
 
 @app.get("/api/workspaces")
@@ -421,12 +430,7 @@ def result(wid: int, jid: int, db: DB):
 
 @app.post(W + "/jobs/{jid}/cancel")
 def cancel(wid: int, jid: int, db: DB):
-    scoped(db, wid, "job", jid)
-    db.execute(
-        "UPDATE jobs SET state='cancelled' WHERE id=? AND state IN('queued','running')",
-        (jid,),
-    )
-    return {"id": jid}
+    return {"id": jid, "state": Queue.cancel(db, wid, jid)}
 
 
 @app.get(W + "/jobs/{jid}/stream")
@@ -460,24 +464,12 @@ def decide(wid: int, pid: int, approve: bool, db: DB):
 
 @app.get(W + "/exams/{eid}")
 def exam(wid: int, eid: int, db: DB):
-    e = scoped(db, wid, "exam", eid)
-    return dict(
-        e,
-        items=rows(
-            db,
-            """SELECT i.qid,i.answer,q.prompt,q.kind,q.options,s.score,s.method,s.feedback FROM exam_items i JOIN questions q ON q.id=i.qid LEFT JOIN assessments s ON s.id=i.assessment_id WHERE exam_id=? ORDER BY i.qid""",
-            eid,
-        ),
-    )
+    return exams.snapshot(db, wid, eid)
 
 
 @app.post(W + "/exams/{eid}/start")
 def start_exam(wid: int, eid: int, db: DB):
-    scoped(db, wid, "exam", eid)
-    db.execute(
-        "UPDATE exams SET started=COALESCE(started,?) WHERE id=?",
-        (int(time.time()), eid),
-    )
+    exams.start(db, wid, eid)
     return {"id": eid}
 
 
@@ -485,40 +477,13 @@ def start_exam(wid: int, eid: int, db: DB):
 def exam_answer(
     wid: int, eid: int, qid: int, p: Annotated[str, Body(max_length=4000)], db: DB
 ):
-    db.execute("BEGIN IMMEDIATE")
-    e = scoped(db, wid, "exam", eid)
-    if (
-        not e["started"]
-        or e["finished"]
-        or (e["minutes"] and time.time() >= e["started"] + 60 * e["minutes"])
-    ):
-        raise ValueError("Exam is closed for answers.")
-    q = scoped(db, wid, "question", qid)
-    if p and q["kind"] == "Mathematics" and assessment.number(p) is None:
-        raise ValueError("Enter a finite decimal.")
-    if p and q["kind"] == "Multiple choice" and p not in json.loads(q["options"]):
-        raise ValueError("Choose a listed option.")
-    if not db.execute(
-        "UPDATE exam_items SET answer=? WHERE exam_id=? AND qid=?", (p, eid, qid)
-    ).rowcount:
-        raise LookupError("Unknown exam item.")
+    exams.save_answer(db, wid, eid, qid, p)
     return {"saved": True}
 
 
 @app.post(W + "/exams/{eid}/finish")
 def finish(wid: int, eid: int, request: Request, db: DB):
-    e = scoped(db, wid, "exam", eid)
-    if not e["started"]:
-        raise ValueError("Start the exam first.")
-    db.execute(
-        "UPDATE exams SET finished=COALESCE(finished,?) WHERE id=?",
-        (int(time.time()), eid),
-    )
-    return {
-        "id": request.app.state.queue.submit(
-            db, wid, m.RequestJob(kind="grade", exam_id=eid)
-        )
-    }
+    return {"id": exams.submit(db, wid, eid, request.app.state.queue)}
 
 
 @app.get("/api/knowledge")

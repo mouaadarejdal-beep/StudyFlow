@@ -10,7 +10,7 @@ from studyflow import assessment, documents, learning
 from studyflow.ai import ENDPOINT, AIError, Engine, Ollama
 from studyflow.db import one, rows
 
-from . import tools
+from . import exams, tools
 from .models import RequestJob
 from .store import BASE, connect, scoped, workspace
 
@@ -25,6 +25,40 @@ class WorkspaceEngine(Engine):
 
 class Cancelled(Exception):
     pass
+
+
+class JobWrite:
+    """Keep the final study write and the terminal job state in one transaction."""
+
+    def __init__(self, db, jid, stop):
+        self.db = db
+        self.jid = jid
+        self.stop = stop
+
+    def check(self):
+        if self.stop.is_set() or one(self.db, "SELECT state FROM jobs WHERE id=?", self.jid)["state"] != "running":
+            raise Cancelled("Generation stopped before the next write.")
+
+    def __enter__(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        self.check()
+
+    def __exit__(self, exc_type, exc, traceback):
+        if exc_type is not None:
+            self.db.rollback()
+
+    def checkpoint(self, progress):
+        self.db.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(progress), self.jid))
+        self.db.commit()
+
+    def complete(self, result):
+        if not self.db.in_transaction:
+            self.__enter__()
+        self.db.execute(
+            "UPDATE jobs SET result=?,partial='',state='done' WHERE id=?",
+            (json.dumps(result), self.jid),
+        )
+        self.db.commit()
 
 
 ANSWER_FORMAT = {
@@ -145,12 +179,13 @@ class Queue:
         except BlockingIOError:
             self.owner.close()
             raise RuntimeError(
-                "Another V2 inference worker already owns this database."
+                "Another StudyFlow inference worker already owns this database."
             ) from None
         with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE jobs SET state='failed',error='Application restarted during generation. Retry when ready.' WHERE state='running'"
-            )
+            db.execute("""
+                UPDATE jobs SET state=CASE WHEN kind='grade' AND result!='' THEN 'partial' ELSE 'failed' END,
+                error='Application restarted during generation. Retry when ready.' WHERE state='running'
+            """)
         self.thread.start()
 
     def close(self):
@@ -159,14 +194,33 @@ class Queue:
         self.thread.join(timeout=2)
 
     def submit(self, db, wid, q):
-        validate(db, wid, q)
         with db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            validate(db, wid, q)
+            if q.kind == "grade" and q.exam_id:
+                existing = one(db, """
+                    SELECT id FROM jobs WHERE wid=? AND kind='grade'
+                    AND state IN ('queued','running','done')
+                    AND json_extract(params,'$.exam_id')=? ORDER BY id DESC LIMIT 1
+                """, wid, q.exam_id)
+                if existing:
+                    return existing["id"]
             jid = db.execute(
                 "INSERT INTO jobs(wid,kind,params,state) VALUES(?,?,?,'queued')",
                 (wid, q.kind, q.model_dump_json()),
             ).lastrowid
         self.wake.set()
         return jid
+
+    @staticmethod
+    def cancel(db, wid, jid):
+        scoped(db, wid, "job", jid)
+        db.execute("""
+            UPDATE jobs SET state=CASE WHEN kind='grade' AND result!='' THEN 'partial' ELSE 'cancelled' END
+            WHERE id=? AND state IN ('queued','running')
+        """, (jid,))
+        return scoped(db, wid, "job", jid)["state"]
 
     def loop(self):
         with self.owner, closing(connect(self.path)) as db:
@@ -191,13 +245,7 @@ class Queue:
         last = 0
         fragments = []
 
-        def check():
-            if (
-                self.stop.is_set()
-                or one(db, "SELECT state FROM jobs WHERE id=?", jid)["state"]
-                == "cancelled"
-            ):
-                raise Cancelled()
+        write = JobWrite(db, jid, self.stop)
 
         def emit(token):
             nonlocal last
@@ -214,19 +262,17 @@ class Queue:
         try:
             q = RequestJob.model_validate_json(job["params"])
             validate(db, wid, q)
-            check()
-            provider = self.provider(check, emit)
+            write.check()
+            provider = self.provider(write.check, emit)
             ai = WorkspaceEngine(db, provider)
-            result = perform(db, wid, jid, q, provider, ai, check)
-            with db:
-                db.execute(
-                    "UPDATE jobs SET result=?,partial='',state='done' WHERE id=? AND state='running'",
-                    (json.dumps(result), jid),
-                )
+            result = perform(db, wid, jid, q, provider, ai, write)
+            write.complete(result)
         except Exception as exc:
+            db.rollback()
             with db:
                 db.execute(
-                    "UPDATE jobs SET state=?,error=? WHERE id=? AND state='running'",
+                    """UPDATE jobs SET state=CASE WHEN kind='grade' AND result!='' THEN 'partial' ELSE ? END,
+                    error=? WHERE id=? AND state='running'""",
                     (
                         "cancelled" if isinstance(exc, Cancelled) else "failed",
                         str(exc)[:700],
@@ -235,7 +281,7 @@ class Queue:
                 )
 
 
-def perform(db, wid, jid, q, provider, ai, check):
+def perform(db, wid, jid, q, provider, ai, write):
     sid = workspace(db, wid)["subject_id"]
     if q.kind in ("companion", "proposal"):
         sources = tools.context(db, wid, q)
@@ -310,7 +356,7 @@ def perform(db, wid, jid, q, provider, ai, check):
                     or not isinstance(op["tool"], str)
                 ):
                     raise ValueError("Expected tool and args.")
-                return tools.execute(db, wid, jid, q.role, op["tool"], op["args"])
+                return tools.execute(db, wid, jid, q.role, op["tool"], op["args"], write=write)
             except (LookupError, ValueError) as exc:
                 if attempt:
                     raise
@@ -321,29 +367,29 @@ def perform(db, wid, jid, q, provider, ai, check):
                     }
                 )
     if q.kind == "outline":
-        learning.outline(db, ai, sid)
+        learning.outline(db, ai, sid, write=write)
         return "Learning path saved."
     if q.kind == "module":
-        learning.expand(db, ai, q.module_id)
+        learning.expand(db, ai, q.module_id, write=write)
         return "Module concepts saved."
     if q.kind == "document":
-        return documents.analyze(db, ai, q.chunk_id)
+        return documents.analyze(db, ai, q.chunk_id, write=write)
     if q.kind == "lesson":
         if not q.regenerate:
-            return learning.material(db, ai, q.concept_id, q.stage)
+            return learning.material(db, ai, q.concept_id, q.stage, write=write)
         text = ai.generate(q.stage.lower(), learning.context(db, q.concept_id))[
             "markdown"
         ]
-        with db:
+        with write:
             db.execute(
                 "INSERT INTO materials(concept_id,kind,content) VALUES(?,?,?) ON CONFLICT(concept_id,kind,query) DO UPDATE SET content=excluded.content",
                 (q.concept_id, q.stage, text),
             )
         return text
     if q.kind == "question":
-        return assessment.question(db, ai, q.concept_id, q.qtype, q.stage, q.chunk_id)
+        return assessment.question(db, ai, q.concept_id, q.qtype, q.stage, q.chunk_id, write=write)
     if q.kind == "grade" and not q.exam_id:
-        return assessment.evaluate(db, ai, q.question_id, q.prompt)
+        return assessment.evaluate(db, ai, q.question_id, q.prompt, write=write)
     if q.kind == "exam":
         concepts = q.concepts or [
             r["id"]
@@ -361,42 +407,24 @@ def perform(db, wid, jid, q, provider, ai, check):
             }
             concepts.sort(key=lambda c: scores.get(c, 101))
             concepts = concepts[:3]
-        ids = []
+        generated = []
         for i in range(q.count):
-            check()
-            ids.append(
-                assessment.question(
-                    db,
-                    ai,
-                    concepts[i % len(concepts)],
-                    q.qtype,
-                    "Evaluate",
-                    q.chunk_id,
-                    difficulty=q.difficulty,
-                )
+            write.check()
+            cid = concepts[i % len(concepts)]
+            generated.append(
+                (cid, assessment.generate_question(db, ai, cid, q.qtype, "Evaluate", q.chunk_id, q.difficulty))
             )
-        with db:
+        with write:
             eid = db.execute(
                 "INSERT INTO exams(wid,title,minutes) VALUES(?,?,?)",
                 (wid, q.prompt or "Practice exam", q.minutes),
             ).lastrowid
             db.executemany(
                 "INSERT INTO exam_items(exam_id,qid) VALUES(?,?)",
-                [(eid, k) for k in ids],
+                [
+                    (eid, assessment.insert_question(db, cid, q.qtype, "Evaluate", q.chunk_id, question))
+                    for cid, question in generated
+                ],
             )
         return {"exam": eid}
-    for item in rows(
-        db,
-        "SELECT * FROM exam_items WHERE exam_id=? AND assessment_id IS NULL AND trim(answer)!=''",
-        q.exam_id,
-    ):
-        check()
-
-        def attach(aid):
-            db.execute(
-                "UPDATE exam_items SET assessment_id=? WHERE exam_id=? AND qid=?",
-                (aid, q.exam_id, item["qid"]),
-            )
-
-        assessment.evaluate(db, ai, item["qid"], item["answer"], record=attach)
-    return "Correction complete. Unanswered items count as zero."
+    return exams.correct(db, ai, q.exam_id, write)

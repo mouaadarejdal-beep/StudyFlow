@@ -13,12 +13,17 @@ from studyflow.db import ROOT, one, rows
 BASE = Path(__file__).parent
 
 
-def path():
+def v2_path():
     return Path(os.environ.get("STUDYFLOW_V2_DB", ROOT.parent / "data/studyflow-v2.db"))
 
 
+def path():
+    v3 = os.environ.get("STUDYFLOW_V3_DB")
+    return Path(v3) if v3 else v2_path()
+
+
 def initialize(target=None, source=None):
-    dst = Path(target or path())
+    dst = Path(target or v2_path())
     src = Path(
         source or os.environ.get("STUDYFLOW_DB", ROOT.parent / "data/studyflow.db")
     )
@@ -180,6 +185,7 @@ def state(db, wid):
             "SELECT id,kind,state,error,created_at FROM jobs WHERE wid=? ORDER BY id DESC LIMIT 40",
             wid,
         ),
+        jobs_pending=bool(one(db, "SELECT 1 FROM jobs WHERE wid=? AND state IN ('queued','running') LIMIT 1", wid)),
         proposals=rows(
             db,
             "SELECT * FROM proposals WHERE wid=? AND state='pending' ORDER BY id DESC",
