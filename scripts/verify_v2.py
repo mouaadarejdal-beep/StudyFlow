@@ -33,6 +33,8 @@ def main(live):
             STUDYFLOW_FRONTEND_PORT="5175",
             STUDYFLOW_BACKEND_PORT="8766",
         )
+        env.pop("STUDYFLOW_V3_DB", None)
+        env.pop("STUDYFLOW_V4_DB", None)
         origin = "http://127.0.0.1:5175"
         import socket
 

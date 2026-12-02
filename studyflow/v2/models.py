@@ -153,6 +153,9 @@ class NoteResponse(Note):
     wid: int
     version: int
     updated_at: str
+    file_id: Id | None = None
+    file_path: str | None = None
+    file_missing: bool = False
 
 
 class JobResponse(Model):
@@ -160,7 +163,7 @@ class JobResponse(Model):
     wid: int
     kind: str
     params: str
-    state: Literal["queued", "running", "cancelled", "failed", "done"]
+    state: Literal["queued", "running", "cancelled", "failed", "done", "partial"]
     partial: str
     sources: str
     result: str

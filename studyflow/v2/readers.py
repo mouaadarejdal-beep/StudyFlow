@@ -2,6 +2,7 @@ import csv
 import html
 import io
 import json
+import re
 from pathlib import Path
 
 import mistune
@@ -11,7 +12,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
 from studyflow import documents
-from studyflow.db import rows
+from studyflow.db import one, rows
 
 from .store import workspace
 
@@ -32,6 +33,23 @@ class Renderer(mistune.HTMLRenderer):
 
     def block_math(self, text):
         return '<div class="tex display">' + html.escape(text) + "</div>"
+
+
+def with_assets(db, wid):
+    class LocalRenderer(Renderer):
+        def image(self, text, url, title=None):
+            match = re.fullmatch(r"studyflow-asset:([1-9][0-9]{0,17})", url)
+            if match:
+                fid = int(match[1])
+                exists = one(db, """
+                    SELECT 1 FROM note_assets a JOIN disk_files f ON f.id=a.file_id
+                    JOIN notes n ON n.id=a.note_id WHERE f.id=? AND f.wid=? AND n.wid=? LIMIT 1
+                """, fid, wid, wid)
+                if exists:
+                    return f'<img src="/api/workspaces/{wid}/disk/{fid}/content" alt="{html.escape(text, quote=True)}" loading="lazy">'
+            return super().image(text, url, title)
+
+    return mistune.create_markdown(renderer=LocalRenderer(escape=True), plugins=["table", "task_lists", "math"])
 
 
 markdown = mistune.create_markdown(

@@ -18,12 +18,13 @@ def subject(db, name, level, objective, minutes, depth):
         ).lastrowid
 
 
-def outline(db, ai, sid):
+def outline(db, ai, sid, *, write=None):
     if one(db, "SELECT id FROM modules WHERE subject_id=?", sid):
         return
     result = ai.generate("outline", one(db, "SELECT * FROM subjects WHERE id=?", sid))
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with (db if write is None else write):
+        if write is None:
+            db.execute("BEGIN IMMEDIATE")
         if not one(db, "SELECT id FROM modules WHERE subject_id=?", sid):
             db.executemany(
                 "INSERT INTO modules(subject_id,title,position) VALUES(?,?,?)",
@@ -31,7 +32,7 @@ def outline(db, ai, sid):
             )
 
 
-def expand(db, ai, mid):
+def expand(db, ai, mid, *, write=None):
     module = one(db, "SELECT * FROM modules WHERE id=?", mid)
     if module["expanded"]:
         return
@@ -62,7 +63,7 @@ def expand(db, ai, mid):
         },
         validate,
     )
-    with db:
+    with (db if write is None else write):
         if not db.execute(
             "UPDATE modules SET expanded=1 WHERE id=? AND expanded=0", (mid,)
         ).rowcount:
@@ -135,7 +136,7 @@ def visit(db, cid, stage):
         )
 
 
-def material(db, ai, cid, stage, query=""):
+def material(db, ai, cid, stage, query="", *, write=None):
     cached = one(
         db,
         "SELECT content FROM materials WHERE concept_id=? AND kind=? AND query=?",
@@ -158,7 +159,7 @@ def material(db, ai, cid, stage, query=""):
         )
     task = "followup" if query else stage.lower()
     content = ai.generate(task, data)["markdown"]
-    with db:
+    with (db if write is None else write):
         db.execute(
             "INSERT OR IGNORE INTO materials(concept_id,kind,query,content) VALUES(?,?,?,?)",
             (cid, stage, query, content),

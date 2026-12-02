@@ -1,5 +1,7 @@
 # StudyFlow V2 architecture
 
+The [V3 decision log](docs/v3-decisions.md) records the release requirements and updated behavior for job commits, exam correction, and draft recovery.
+
 ## Local processes
 
 The browser loads a React and TypeScript single-page application from Vite. Vite serves local assets and proxies /api requests to FastAPI. Both listeners bind to 127.0.0.1. Python owns persistent domain data, assessment decisions, resource processing and inference. A single background thread reads inference work from SQLite. A file lock prevents a second V2 worker from claiming the same database. Only that worker calls Ollama for generation. Model availability checks use the model list endpoint.

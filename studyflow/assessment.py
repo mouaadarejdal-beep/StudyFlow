@@ -16,7 +16,7 @@ def number(text):
     return value if value.is_finite() else None
 
 
-def question(db, ai, cid, kind, stage="Evaluate", chunk_id=None, difficulty=None):
+def generate_question(db, ai, cid, kind, stage, chunk_id, difficulty):
     if kind not in KINDS:
         raise ValueError("Unknown exercise type.")
     data = dict(context(db, cid), kind=kind, stage=stage)
@@ -36,22 +36,30 @@ def question(db, ai, cid, kind, stage="Evaluate", chunk_id=None, difficulty=None
         if kind == "Mathematics" and number(q["expected"]) is None:
             raise ValueError("Expected answer must be a single finite decimal.")
 
-    q = ai.generate("question", data, validate)
-    with db:
-        return db.execute(
-            """INSERT INTO questions(concept_id,chunk_id,stage,kind,prompt,options,expected,rationale)
-            VALUES(?,?,?,?,?,?,?,?)""",
-            (
-                cid,
-                chunk_id,
-                stage,
-                kind,
-                q["prompt"],
-                json.dumps(q["options"]),
-                q["expected"],
-                q["rationale"],
-            ),
-        ).lastrowid
+    return ai.generate("question", data, validate)
+
+
+def insert_question(db, cid, kind, stage, chunk_id, question):
+    return db.execute(
+        """INSERT INTO questions(concept_id,chunk_id,stage,kind,prompt,options,expected,rationale)
+        VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            cid,
+            chunk_id,
+            stage,
+            kind,
+            question["prompt"],
+            json.dumps(question["options"]),
+            question["expected"],
+            question["rationale"],
+        ),
+    ).lastrowid
+
+
+def question(db, ai, cid, kind, stage="Evaluate", chunk_id=None, difficulty=None, *, write=None):
+    generated = generate_question(db, ai, cid, kind, stage, chunk_id, difficulty)
+    with (db if write is None else write):
+        return insert_question(db, cid, kind, stage, chunk_id, generated)
 
 
 def review(score, last_streak, today):
@@ -59,7 +67,7 @@ def review(score, last_streak, today):
     return streak, (today + timedelta(days=[1, 2, 4, 7, 14, 30][streak])).isoformat()
 
 
-def evaluate(db, ai, qid, response, today=None, record=None):
+def evaluate(db, ai, qid, response, today=None, record=None, *, write=None):
     q = one(db, "SELECT * FROM questions WHERE id=?", qid)
     if not response.strip():
         raise ValueError("Enter an answer before submitting.")
@@ -86,7 +94,7 @@ def evaluate(db, ai, qid, response, today=None, record=None):
         method = "AI-estimated"
         feedback = f"Accuracy {result['accuracy']}/2 · Reasoning {result['reasoning']}/2. {result['feedback']}"
     cid = q["concept_id"]
-    with db:
+    with (db if write is None else write):
         aid = db.execute(
             "INSERT INTO answers(question_id,response) VALUES(?,?)", (qid, response)
         ).lastrowid

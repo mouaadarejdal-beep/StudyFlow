@@ -2,6 +2,40 @@
 
 StudyFlow is a local computer science study workspace. V2 adds a React and TypeScript desktop interface and a FastAPI backend to the existing learning, assessment and document services. Notes, tasks, resources, saved lessons, objective grading, review scheduling, visualization and focus timers work offline. Generation uses your installed Qwen3:4b model through Ollama.
 
+## Launch StudyFlow Studio V4 on Fedora
+
+Stop the existing StudyFlow launcher. From the repository, run:
+
+```bash
+./launch_v4.sh
+```
+
+Open **http://127.0.0.1:5173** with the same browser profile and URL you used for V3. V4 uses the [existing Python and frontend dependencies](#launch-v2). It copies the selected V3 database into `data/studyflow-v4.db`. Use `STUDYFLOW_V3_DB` for another source and `STUDYFLOW_V4_DB` for another destination.
+
+Open or create a subject, then use **Subject files** to attach an existing Fedora directory or create one. Imported V3 files with available originals are copied into **StudyFlow Notes** and **StudyFlow Resources** without overwriting existing files. **Retry migration** resumes a pending copy. Legacy PDFs without originals remain readable as extracts in **Library**.
+
+Open a PDF, move to a page, drag a region, and create a linked note. Paste a PNG, JPEG, or WebP into the note and preview it. CSV previews read a bounded prefix. Refresh files after external changes, or return focus to Studio. Use **Relink file** when Studio needs help locating a moved file. Home reopens each subject's own editors, PDF page and region, and selected study task. Local OCR is available when Fedora has Tesseract installed.
+
+For rollback, stop V4 and run `./launch_v3.sh` with the original V3 database and browser URL. For a V4 backup, stop Studio and copy the V4 database, its SQLite sidecar files if present, and every attached subject folder together. After a restore, use **Relink subject folder** if Studio reports that the directory changed. Browser recovery drafts stay in the browser profile.
+
+To verify with disposable databases and folders, run `CHROME_BIN=/usr/bin/google-chrome node scripts/verify_v4.mjs`.
+
+## Launch StudyFlow Studio V3
+
+Stop the V2 launcher, then use the same browser profile and URL you used for V2:
+
+```bash
+./launch_v3.sh
+```
+
+Open **http://127.0.0.1:5173**. V3 uses the same dependencies as V2 and creates **data/studyflow-v3.db** from a consistent copy of **data/studyflow-v2.db**. Set `STUDYFLOW_V2_DB` to choose another source or `STUDYFLOW_V3_DB` to choose another destination. The initial upgrade preserves saved study history and imported files. Use **Recoverable drafts** in the note editor to review a copied V2 draft. V3 keeps its drafts under a separate browser storage key.
+
+To roll back, stop V3 and run `./launch_v2.sh` with the original V2 database and browser URL. Work created after switching stays in V3. The [original V2 source](https://github.com/mouaadarejdal-beep/StudyFlow/tree/42b1ef309c2ad07e7c007f09ae9a81024a125dda) is available if you need to roll back the application code as well.
+
+Generation cancellation respects saved study records. Exam correction resumes from completed items, and the note editor can keep both versions when a draft conflicts with a saved revision. Saved lessons, notes and objective grading remain available while Ollama is offline. See the [V3 decision log](docs/v3-decisions.md).
+
+Run `node scripts/verify_v3.mjs` to exercise the V2-to-V3 upgrade, note recovery, study workflow, and rollback in Chrome using temporary workspaces and a temporary browser profile.
+
 ## Launch V2
 
 On this Fedora machine the project-local Python environment, frontend packages and production bundle have been prepared. From a normal terminal run:

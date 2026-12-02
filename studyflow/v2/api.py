@@ -16,25 +16,33 @@ from studyflow.ai import Ollama
 from studyflow.db import one, rows
 
 from . import models as m
-from . import readers, tools
+from . import disk, disk_previews, disk_routes, exams, readers, subject_files as fs, tools
 from .queue import Queue, WorkspaceEngine
-from .store import add_workspace, connect, initialize, scoped, state, workspace
+from .store import add_workspace, connect, initialize, path, scoped, state, v2_path, v3_path, workspace
+from .upgrade import STORAGE_SETTING, STORAGE_SETTING_V4, upgrade, upgrade_v4
 
 
 @asynccontextmanager
 async def lifespan(app):
-    path = initialize()
-    with closing(connect(path)) as db:
+    if os.environ.get("STUDYFLOW_V4_DB"):
+        target = upgrade_v4(path(), v3_path(), v2_path())
+    elif os.environ.get("STUDYFLOW_V3_DB"):
+        target = upgrade(path(), v2_path())
+    else:
+        target = initialize()
+    with closing(connect(target)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-    app.state.queue = Queue(path)
+    app.state.queue = Queue(target)
     app.state.queue.start()
-    yield
-    app.state.queue.close()
+    try:
+        yield
+    finally:
+        app.state.queue.close()
 
 
 app = FastAPI(
     title="StudyFlow Local Workspace",
-    version="2",
+    version=next((str(version) for version in (4, 3) if os.environ.get(f"STUDYFLOW_V{version}_DB")), "2"),
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -43,6 +51,7 @@ app = FastAPI(
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
 )
+app.include_router(disk_routes.router)
 
 
 @app.middleware("http")
@@ -81,6 +90,18 @@ async def conflict(req, exc):
     )
 
 
+@app.exception_handler(fs.Collision)
+@app.exception_handler(fs.RevisionConflict)
+async def disk_conflict(req, exc):
+    return JSONResponse({"detail": str(exc)}, 409)
+
+
+@app.exception_handler(FileNotFoundError)
+@app.exception_handler(PermissionError)
+async def disk_unavailable(req, exc):
+    return JSONResponse({"detail": "The folder is missing or cannot be accessed."}, 422)
+
+
 def database():
     with closing(connect()) as db, db:
         yield db
@@ -93,6 +114,15 @@ W = "/api/workspaces/{wid}"
 @app.get("/api/status")
 def status():
     return {"model": "qwen3:4b", "status": Ollama().status()}
+
+
+@app.get("/api/storage")
+def storage(db: DB):
+    v4 = one(db, "SELECT value FROM settings WHERE key=?", STORAGE_SETTING_V4)
+    if v4:
+        return json.loads(v4["value"])
+    setting = one(db, "SELECT value FROM settings WHERE key=?", STORAGE_SETTING)
+    return dict(json.loads(setting["value"]), version=3) if setting else {"scope": "", "importV2": False, "version": 2}
 
 
 @app.get("/api/workspaces")
@@ -195,20 +225,31 @@ def visit(wid: int, cid: int, stage: str, db: DB):
 @app.post(W + "/notes", response_model=m.Identifier)
 def note(wid: int, p: m.Note, db: DB):
     workspace(db, wid)
-    return {"id": tools.insert_note(db, wid, p)}
+    nid = tools.insert_note(db, wid, p)
+    if root := disk.root_for(db, wid):
+        db.commit()
+        disk.finish_pending(db, root)
+    return {"id": nid}
 
 
-@app.get(W + "/notes/{nid}", response_model=m.NoteResponse)
+@app.get(W + "/notes/{nid}", response_model=m.NoteResponse, response_model_exclude_unset=True)
 def get_note(wid: int, nid: int, db: DB):
-    return scoped(db, wid, "note", nid)
+    if disk.enabled(db):
+        db.execute("BEGIN IMMEDIATE")
+    return disk.read_note(db, wid, nid)
 
 
 @app.put(W + "/notes/{nid}")
 def save_note(wid: int, nid: int, p: m.EditNote, db: DB):
-    scoped(db, wid, "note", nid)
+    if disk.enabled(db):
+        db.execute("BEGIN IMMEDIATE")
+    current = disk.read_note(db, wid, nid)
+    if current.get("file_missing") or current["version"] != p.version:
+        raise HTTPException(409, "The file moved or another editor saved a newer revision. Your local draft is retained.")
     for k in ("concept", "resource"):
         if ident := getattr(p, k + "_id"):
             scoped(db, wid, k, ident)
+    disk.save_note_content(db, wid, nid, p.body)
     ok = db.execute(
         """UPDATE notes SET title=?,body=?,folder=?,tags=?,language=?,concept_id=?,resource_id=?,anchor=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE wid=? AND id=? AND version=?""",
         (
@@ -233,11 +274,14 @@ def save_note(wid: int, nid: int, p: m.EditNote, db: DB):
 
 
 @app.post("/api/preview")
-def preview(body: Annotated[str, Body(max_length=100000)], language: str = ""):
+def preview(body: Annotated[str, Body(max_length=100000)], db: DB, language: str = "", wid: int | None = None):
+    render = readers.markdown
+    if wid is not None and disk.enabled(db):
+        render = readers.with_assets(db, wid)
     return {
         "html": readers.Renderer().block_code(body, language)
         if language
-        else readers.markdown(body)
+        else render(body)
     }
 
 
@@ -274,16 +318,26 @@ async def upload(
     rid = await run_in_threadpool(
         readers.upload, db, wid, name, bytes(raw), folder, tags
     )
+    if root := disk.root_for(db, wid):
+        disk.schedule_resource(db, wid, rid)
+        db.commit()
+        await run_in_threadpool(disk.finish_pending, db, root)
     return {"id": rid}
 
 
 @app.get(W + "/resources/{rid}")
 def resource(wid: int, rid: int, db: DB):
-    return readers.resource_detail(db, scoped(db, wid, "resource", rid))
+    result = readers.resource_detail(db, scoped(db, wid, "resource", rid))
+    if mapped := disk.file_for_record(db, wid, resource=rid):
+        result["local_file_id"] = mapped["id"]
+    return result
 
 
 @app.get(W + "/resources/{rid}/file")
-def file(wid: int, rid: int, db: DB):
+def file(wid: int, rid: int, db: DB, request: Request):
+    if mapped := disk.file_for_record(db, wid, resource=rid):
+        root, current = disk_routes.current_file(db, wid, mapped["id"])
+        return disk_previews.file_response(root, current["path"], request.headers.get("range"))
     r = scoped(db, wid, "resource", rid)
     if r["blob"] is None:
         raise LookupError("Original file unavailable.")
@@ -421,12 +475,7 @@ def result(wid: int, jid: int, db: DB):
 
 @app.post(W + "/jobs/{jid}/cancel")
 def cancel(wid: int, jid: int, db: DB):
-    scoped(db, wid, "job", jid)
-    db.execute(
-        "UPDATE jobs SET state='cancelled' WHERE id=? AND state IN('queued','running')",
-        (jid,),
-    )
-    return {"id": jid}
+    return {"id": jid, "state": Queue.cancel(db, wid, jid)}
 
 
 @app.get(W + "/jobs/{jid}/stream")
@@ -455,29 +504,20 @@ async def stream(wid: int, jid: int):
 
 @app.post(W + "/proposals/{pid}")
 def decide(wid: int, pid: int, approve: bool, db: DB):
-    return {"state": tools.decide(db, wid, pid, approve)}
+    status = tools.decide(db, wid, pid, approve)
+    if root := disk.root_for(db, wid):
+        disk.finish_pending(db, root)
+    return {"state": status}
 
 
 @app.get(W + "/exams/{eid}")
 def exam(wid: int, eid: int, db: DB):
-    e = scoped(db, wid, "exam", eid)
-    return dict(
-        e,
-        items=rows(
-            db,
-            """SELECT i.qid,i.answer,q.prompt,q.kind,q.options,s.score,s.method,s.feedback FROM exam_items i JOIN questions q ON q.id=i.qid LEFT JOIN assessments s ON s.id=i.assessment_id WHERE exam_id=? ORDER BY i.qid""",
-            eid,
-        ),
-    )
+    return exams.snapshot(db, wid, eid)
 
 
 @app.post(W + "/exams/{eid}/start")
 def start_exam(wid: int, eid: int, db: DB):
-    scoped(db, wid, "exam", eid)
-    db.execute(
-        "UPDATE exams SET started=COALESCE(started,?) WHERE id=?",
-        (int(time.time()), eid),
-    )
+    exams.start(db, wid, eid)
     return {"id": eid}
 
 
@@ -485,40 +525,13 @@ def start_exam(wid: int, eid: int, db: DB):
 def exam_answer(
     wid: int, eid: int, qid: int, p: Annotated[str, Body(max_length=4000)], db: DB
 ):
-    db.execute("BEGIN IMMEDIATE")
-    e = scoped(db, wid, "exam", eid)
-    if (
-        not e["started"]
-        or e["finished"]
-        or (e["minutes"] and time.time() >= e["started"] + 60 * e["minutes"])
-    ):
-        raise ValueError("Exam is closed for answers.")
-    q = scoped(db, wid, "question", qid)
-    if p and q["kind"] == "Mathematics" and assessment.number(p) is None:
-        raise ValueError("Enter a finite decimal.")
-    if p and q["kind"] == "Multiple choice" and p not in json.loads(q["options"]):
-        raise ValueError("Choose a listed option.")
-    if not db.execute(
-        "UPDATE exam_items SET answer=? WHERE exam_id=? AND qid=?", (p, eid, qid)
-    ).rowcount:
-        raise LookupError("Unknown exam item.")
+    exams.save_answer(db, wid, eid, qid, p)
     return {"saved": True}
 
 
 @app.post(W + "/exams/{eid}/finish")
 def finish(wid: int, eid: int, request: Request, db: DB):
-    e = scoped(db, wid, "exam", eid)
-    if not e["started"]:
-        raise ValueError("Start the exam first.")
-    db.execute(
-        "UPDATE exams SET finished=COALESCE(finished,?) WHERE id=?",
-        (int(time.time()), eid),
-    )
-    return {
-        "id": request.app.state.queue.submit(
-            db, wid, m.RequestJob(kind="grade", exam_id=eid)
-        )
-    }
+    return {"id": exams.submit(db, wid, eid, request.app.state.queue)}
 
 
 @app.get("/api/knowledge")
