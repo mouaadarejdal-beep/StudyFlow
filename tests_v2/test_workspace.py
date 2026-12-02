@@ -78,6 +78,8 @@ class Api(unittest.IsolatedAsyncioTestCase):
             os.environ,
             STUDYFLOW_DB=self.tmp.name + "/old",
             STUDYFLOW_V2_DB=self.tmp.name + "/new",
+            STUDYFLOW_V3_DB="",
+            STUDYFLOW_V4_DB="",
         )
         self.patch.start()
 

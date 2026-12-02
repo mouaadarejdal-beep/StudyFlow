@@ -19,6 +19,7 @@ const env = {
   STUDYFLOW_FRONTEND_PORT: frontend, STUDYFLOW_BACKEND_PORT: backend,
 };
 delete env.STUDYFLOW_V3_DB;
+delete env.STUDYFLOW_V4_DB;
 let server;
 
 async function request(path, method = 'GET', body) {
@@ -50,6 +51,11 @@ try {
     await send('Page.enable');
     const wait = (script, message) => until(() => evaluate(script), message);
     const go = (hash = '') => send('Page.navigate', { url: origin + '/' + hash });
+    const reloadAt = (url, message) => until(async () => {
+      if (!await evaluate('location.href === ' + JSON.stringify(url) + ' && document.readyState === "complete"')) return false;
+      await send('Page.reload');
+      return true;
+    }, message);
     const write = (value, selector = 'textarea.editor') => evaluate(`
       (() => {
         const element = document.querySelector(${JSON.stringify(selector)});
@@ -90,7 +96,7 @@ try {
     await evaluate('localStorage.setItem(' + JSON.stringify(legacy) + ',' + JSON.stringify(legacyDraft) + ')');
     await stop();
     await start(3, until);
-    await send('Page.reload');
+    await reloadAt(origin + '/' + hash, 'Note URL did not finish loading after the V3 upgrade');
     await wait('document.body.innerText.includes("Recoverable drafts")', 'Imported draft was not offered');
     await click('Migration note', "document.querySelector('.canvas')");
     await value('V2 recovery draft');
@@ -147,19 +153,16 @@ try {
     await wait('[...document.querySelectorAll(".canvas small")].some(item => item.textContent === "Saved")', 'Answer was not saved');
     await click('Submit saved answers');
     await wait('document.querySelector(".canvas")?.innerText.includes("100%")', 'Saved exam did not grade');
+    const examUrl = await evaluate('location.href');
     await stop();
     await start(3, until);
-    await send('Page.reload');
+    await reloadAt(examUrl, 'Exam URL did not finish loading after the V3 restart');
     await wait('document.querySelector(".canvas")?.innerText.includes("100%")', 'Exam result was lost on restart');
     await capture('exam-restart');
     await stop();
     await start(2, until);
     await go(hash);
-    await wait(
-      'location.href === ' + JSON.stringify(origin + '/' + hash) + ' && document.readyState === "complete"',
-      'Rollback note URL did not finish loading',
-    );
-    await send('Page.reload');
+    await reloadAt(origin + '/' + hash, 'Rollback note URL did not finish loading');
     await value('V2 saved version');
     assert.equal(await evaluate('localStorage.getItem(' + JSON.stringify(legacy) + ')'), legacyDraft);
     await wait('document.body.innerText.includes("Recoverable drafts")', 'V2 recovery draft was lost on rollback');
