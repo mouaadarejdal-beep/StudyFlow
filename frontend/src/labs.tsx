@@ -98,6 +98,8 @@ export function Planner() {
           }} />
         <button className={t.done ? 'strike' : ''} onClick={() => newTask(w, t)}>{t.title}</button>
         <small>{t.due || 'No deadline'} · {t.priority}</small>
+        {w.setTask && <button aria-pressed={w.task === t.id} aria-label={'Resume task ' + t.title}
+          onClick={() => w.setTask?.(w.task === t.id ? null : t.id)}>{w.task === t.id ? 'Resume task' : 'Set for resume'}</button>}
       </div>)}
     </Section>
     <Section name="Focus timer">

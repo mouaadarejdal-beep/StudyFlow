@@ -1,11 +1,14 @@
 import { api, HttpError } from './core.ts';
 
-export type StorageScope = { scope: string; importV2: boolean; version: number };
+export type StorageScope = { scope: string; previousScope?: string | null; importV2: boolean; version: number };
 type NoteFields = {
   title: string; body: string; folder: string; tags: string; language: string;
   concept_id: number | null; resource_id: number | null; anchor: string;
 };
-export type NoteRecord = NoteFields & { id: number; wid: number; version: number; updated_at: string };
+export type NoteRecord = NoteFields & {
+  id: number; wid: number; version: number; updated_at: string;
+  file_id?: number; file_path?: string; file_missing?: boolean;
+};
 type DraftRecord = { key: string; raw: string; note: NoteRecord };
 type DraftView = {
   note: NoteRecord;
@@ -43,7 +46,7 @@ export class NoteDraftStore {
   importError = '';
 
   constructor(private readonly config: StorageScope, private readonly storage = localStorage) {
-    this.prefix = config.version === 3 ? 'studyflow:v3:' + config.scope + ':' : 'studyflow:';
+    this.prefix = config.version >= 3 ? 'studyflow:v' + config.version + ':' + config.scope + ':' : 'studyflow:';
   }
 
   private keys() {
@@ -71,21 +74,27 @@ export class NoteDraftStore {
   snapshot = () => this.revision;
 
   importLegacy() {
-    if (!this.config.importV2) return;
+    if (!this.config.importV2 && !this.config.previousScope) return;
     const marker = this.prefix + 'draft-imported';
     try {
       if (this.storage.getItem(marker)) return;
       for (const key of this.keys()) {
-        const match = key.match(/^studyflow:draft(\/workspaces\/(\d+)\/notes\/(\d+))(?:\/([\w-]+))?$/);
+        const previous = 'studyflow:v3:' + this.config.previousScope + ':';
+        const v3 = !!this.config.previousScope && key.startsWith(previous);
+        const v2 = this.config.importV2 && key.startsWith('studyflow:draft') && !this.storage.getItem(previous + 'draft-imported');
+        if (!v3 && !v2) continue;
+        const match = key.slice(v3 ? previous.length : 'studyflow:'.length)
+          .match(/^draft(\/workspaces\/(\d+)\/notes\/(\d+))(?:\/([\w-]+))?$/);
         const item = match && readDraft(key, this.storage);
         if (!match || !item || item.note.wid !== +match[2] || item.note.id !== +match[3]) continue;
-        const next = this.prefix + 'draft' + match[1] + '/v2-' + (match[4] || 'legacy');
+        if (this.storage.getItem(key + '.resolved') === item.raw) continue;
+        const next = this.prefix + 'draft' + match[1] + (v3 ? '/v3-' : '/v2-') + (match[4] || 'legacy');
         if (!this.storage.getItem(next)) this.storage.setItem(next, item.raw);
       }
       this.storage.setItem(marker, '1');
       this.importError = '';
     } catch {
-      this.importError = 'Browser storage could not copy every V2 draft. Free up browser storage and retry the import.';
+      this.importError = 'Browser storage could not copy every draft. Free up browser storage and retry the import.';
     }
     this.change();
   }

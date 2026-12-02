@@ -1,6 +1,13 @@
 /* Workbench geometry, shared controls and feature surfaces. */
 body { font-size: .875rem; line-height: 1.5; }
 [hidden] { display: none !important; }
+.subject-drop { border: 1px dashed var(--border-control); padding: 12px; }
+.subject-file-row { display: flex; align-items: center; gap: 8px; }
+.subject-file-row .item { flex: 1; min-width: 0; }
+.subject-image, .subject-pdf img { display: block; max-width: 100%; height: auto; }
+.subject-pdf { position: relative; display: inline-block; max-width: 100%; touch-action: none; user-select: none; }
+.subject-region { position: absolute; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
+.subject-table { overflow: auto; }
 :focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 ::selection { color: var(--text-primary); background: var(--surface-selected); }
 button, input, select, textarea { border-color: var(--border-control); border-radius: var(--radius-md); }

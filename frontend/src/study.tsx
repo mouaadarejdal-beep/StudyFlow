@@ -43,7 +43,7 @@ export function Learning() {
   const w = useW(), d = w.data;
   return <>
     <Title eyebrow={d.workspace.name} title="Learning path">
-      <button className="primary" onClick={() => newModule(w)}>＋ Module</button>
+      <button className="primary" onClick={() => newModule(w)}>＋ {w.version === 4 ? 'Chapter' : 'Module'}</button>
     </Title>
     <p className="lead">{d.workspace.objective}</p>
     {!d.modules.length && <Empty><button onClick={() => w.job({ kind: 'outline' })}>Generate path with Qwen</button></Empty>}
@@ -58,7 +58,7 @@ export function Learning() {
         title={c.title}
         detail={'#' + c.id + ' · ' + c.minutes + ' min · ' + c.status}
         click={() => w.open({ kind: 'concept', id: c.id, title: c.title })} />)}
-      {!m.expanded && <button onClick={() => w.job({ kind: 'module', module_id: m.id })}>Generate module concepts</button>}
+      {!m.expanded && <button onClick={() => w.job({ kind: 'module', module_id: m.id })}>Generate {w.version === 4 ? 'chapter' : 'module'} concepts</button>}
     </section>)}
   </>;
 }

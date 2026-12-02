@@ -2,6 +2,24 @@
 
 StudyFlow is a local computer science study workspace. V2 adds a React and TypeScript desktop interface and a FastAPI backend to the existing learning, assessment and document services. Notes, tasks, resources, saved lessons, objective grading, review scheduling, visualization and focus timers work offline. Generation uses your installed Qwen3:4b model through Ollama.
 
+## Launch StudyFlow Studio V4 on Fedora
+
+Stop the existing StudyFlow launcher. From the repository, run:
+
+```bash
+./launch_v4.sh
+```
+
+Open **http://127.0.0.1:5173** with the same browser profile and URL you used for V3. V4 uses the [existing Python and frontend dependencies](#launch-v2). It copies the selected V3 database into `data/studyflow-v4.db`. Use `STUDYFLOW_V3_DB` for another source and `STUDYFLOW_V4_DB` for another destination.
+
+Open or create a subject, then use **Subject files** to attach an existing Fedora directory or create one. Imported V3 files with available originals are copied into **StudyFlow Notes** and **StudyFlow Resources** without overwriting existing files. **Retry migration** resumes a pending copy. Legacy PDFs without originals remain readable as extracts in **Library**.
+
+Open a PDF, move to a page, drag a region, and create a linked note. Paste a PNG, JPEG, or WebP into the note and preview it. CSV previews read a bounded prefix. Refresh files after external changes, or return focus to Studio. Use **Relink file** when Studio needs help locating a moved file. Home reopens each subject's own editors, PDF page and region, and selected study task. Local OCR is available when Fedora has Tesseract installed.
+
+For rollback, stop V4 and run `./launch_v3.sh` with the original V3 database and browser URL. For a V4 backup, stop Studio and copy the V4 database, its SQLite sidecar files if present, and every attached subject folder together. After a restore, use **Relink subject folder** if Studio reports that the directory changed. Browser recovery drafts stay in the browser profile.
+
+To verify with disposable databases and folders, run `CHROME_BIN=/usr/bin/google-chrome node scripts/verify_v4.mjs`.
+
 ## Launch StudyFlow Studio V3
 
 Stop the V2 launcher, then use the same browser profile and URL you used for V2:

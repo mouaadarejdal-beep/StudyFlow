@@ -17,9 +17,15 @@ def v2_path():
     return Path(os.environ.get("STUDYFLOW_V2_DB", ROOT.parent / "data/studyflow-v2.db"))
 
 
+def v3_path():
+    return Path(os.environ.get("STUDYFLOW_V3_DB", ROOT.parent / "data/studyflow-v3.db"))
+
+
 def path():
-    v3 = os.environ.get("STUDYFLOW_V3_DB")
-    return Path(v3) if v3 else v2_path()
+    v4 = os.environ.get("STUDYFLOW_V4_DB")
+    if v4:
+        return Path(v4)
+    return v3_path() if os.environ.get("STUDYFLOW_V3_DB") else v2_path()
 
 
 def initialize(target=None, source=None):

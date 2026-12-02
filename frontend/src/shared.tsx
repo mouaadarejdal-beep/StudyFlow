@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { Icon, Overlay, type Glyph } from './ui';
 import { api, Row, Tab } from './core';
 import type { NoteDraftStore } from './noteDrafts';
+import type { FileView } from './subjectClient';
 
 export type Field = {
   name: string;
@@ -29,7 +30,12 @@ export type Workspace = {
   base: string;
   data: Row;
   tick: number;
+  version?: number;
   drafts?: NoteDraftStore;
+  fileViews?: Record<number, FileView>;
+  setFileView?: (id: number, view: FileView) => void;
+  task?: number | null;
+  setTask?: (id: number | null) => void;
   reload: () => void;
   open: (tab: Tab, wid?: number, chunkId?: number) => void;
   form: (d: Dialog) => void;
@@ -57,16 +63,18 @@ export function useData<T = Row>(path: string, tick = 0) {
   return { value: data?.path === path ? data.v : undefined, error: err };
 }
 
-export function Markdown({ text, language = '' }: {
+export function Markdown({ text, language = '', subject }: {
   text: string;
   language?: string;
+  subject?: number;
 }) {
   const [html, set] = useState(''), host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let active = true;
-    api('/preview?language=' + encodeURIComponent(language), 'POST', text).then(v => active && set(v.html)).catch(() => active && set(''));
+    api('/preview?language=' + encodeURIComponent(language) + (subject ? '&wid=' + subject : ''), 'POST', text)
+      .then(v => active && set(v.html)).catch(() => active && set(''));
     return () => { active = false; };
-  }, [text, language]);
+  }, [text, language, subject]);
   useEffect(() => {
     let live = true;
     const nodes = host.current?.querySelectorAll('.tex');
@@ -175,6 +183,7 @@ export function makeNote(w: Workspace, attrs: Row = {}, code = false) {
     submit: 'Create',
     fields: [
       { name: 'title', label: code ? 'Filename' : 'Title', required: true },
+      ...(w.version === 4 && !code && attrs.body === undefined ? [{ name: 'body', label: 'Note', type: 'textarea' as const }] : []),
       ...(code ? [{ name: 'language', label: 'Language', options: ['python', 'c', 'cpp'] }] : []),
       { name: 'folder', label: 'Folder' },
       { name: 'tags', label: 'Tags' }
@@ -204,10 +213,11 @@ export function newTask(w: Workspace, t?: Row) {
 }
 
 export function newModule(w: Workspace) {
+  const label = w.version === 4 ? 'chapter' : 'module';
   w.form({
-    title: 'New module',
-    submit: 'Add module',
-    fields: [{ name: 'title', label: 'Module name', required: true }],
+    title: 'New ' + label,
+    submit: 'Add ' + label,
+    fields: [{ name: 'title', label: label[0].toUpperCase() + label.slice(1) + ' name', required: true }],
     save: async (v) => {
       await api(w.base + '/modules', 'POST', v);
       w.reload();

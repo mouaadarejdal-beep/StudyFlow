@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, fileIdentity, download, persist, Row, stored } from './core';
 import type { NoteDraftStore, NoteRecord } from './noteDrafts';
+import { uploadLocal, type FileView } from './subjectClient';
 import { Empty, Item, makeNote, Markdown, Section, Title, useData, useW } from './shared';
 
 export function Notebook({ code }: {
@@ -59,6 +60,12 @@ export function NoteEditor({ id }: {
   id: number;
 }) {
   const w = useW(), r = useData<NoteRecord>(w.base + '/notes/' + id, w.tick);
+  if (r.value?.file_missing && r.value.file_id) {
+    const note = r.value;
+    return <Empty>{note.file_path}<p>This note's file is missing. Its recovery draft is kept in this browser.</p>
+      <button onClick={() => w.open({ kind: 'file', id: note.file_id, title: note.title })}>Relink note file</button>
+    </Empty>;
+  }
   return r.value && w.drafts ? <Editor key={w.wid + ':' + id} server={r.value} drafts={w.drafts} /> : <Empty>{r.error || 'Opening file…'}</Empty>;
 }
 
@@ -76,6 +83,7 @@ function Editor({ server, drafts }: {
     [seq, bump] = useState(0);
   const selection = useRef(''), editor = useRef<HTMLTextAreaElement>(null);
   const runs = useData<Row[]>(data.language ? path + '/runs' : '', seq);
+  const source = useData<(FileView & { file_id: number; label: string }) | null>(w.version === 4 ? path + '/source' : '', w.tick);
   const recovery = dirty ? [] : drafts.list(path).filter(item => item.key !== session.key);
   const busy = status === 'Saving…' || status === 'Saving copy…';
   useEffect(() => { w.select({ note_id: server.id }); }, []);
@@ -87,7 +95,12 @@ function Editor({ server, drafts }: {
     w.ask(prompt, role, propose);
   };
   return <>
-    <Title eyebrow={data.language ? 'Code laboratory' : data.folder || 'Notebook'} title={data.title}>
+    <Title eyebrow={data.file_path || (data.language ? 'Code laboratory' : data.folder || 'Notebook')} title={data.title}>
+      {source.value && <button onClick={() => {
+        const anchor = source.value!;
+        w.setFileView?.(anchor.file_id, { page: anchor.page, region: anchor.region });
+        w.open({ kind: 'file', id: anchor.file_id, title: 'Source page ' + anchor.label });
+      }}>Open source page {source.value.label}</button>}
       <button onClick={() => download(data.language ? data.title : data.title + '.md', data.body)}>Export</button>
     </Title>
     <div className="toolbar">
@@ -126,11 +139,28 @@ function Editor({ server, drafts }: {
       maxLength={100000}
       placeholder={data.language ? 'Write your program…' : 'Start writing in Markdown…'}
       onChange={e => session.update({ body: e.target.value })}
+      onPaste={event => {
+        if (w.version !== 4 || data.language) return;
+        const image = Array.from(event.clipboardData.files).find(file => /image\/(png|jpeg|webp)/.test(file.type));
+        if (!image) return;
+        event.preventDefault();
+        if (!server.file_id) {
+          w.error('Attach a subject folder before pasting an image.');
+          return;
+        }
+        const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd;
+        const previous = session.snapshot().note.body;
+        void uploadLocal<{ markdown: string }>(path + '/assets', image).then(asset => {
+          const current = session.snapshot().note.body;
+          const value = '\n\n' + asset.markdown + '\n\n';
+          session.update({ body: current === previous ? current.slice(0, start) + value + current.slice(end) : current + value });
+        }).catch(w.error);
+      }}
       onSelect={e => {
         const el = e.currentTarget;
         selection.current = el.value.slice(el.selectionStart, el.selectionEnd).slice(0, 2400);
         w.select({ note_id: server.id, selected: selection.current });
-      }} /> : <Markdown text={data.body} language={data.language} />}
+      }} /> : <Markdown text={data.body} language={data.language} subject={w.version === 4 ? w.wid : undefined} />}
     <div className="toolbar wrap">
       <button onClick={() => action(data.language ? 'Explain this code.' : 'Explain the selected passage or current note.', data.language ? 'Programming tutor' : 'Tutor')}>Explain selection</button>
       <button onClick={() => action('Summarize this material.', 'Research assistant')}>Summarize</button>
@@ -300,6 +330,7 @@ export function Reader({ id, jump }: {
   });
   return <>
     <Title eyebrow={[r.kind.toUpperCase(), r.folder, r.tags].filter(Boolean).join(' / ')} title={r.title}>
+      {r.local_file_id && <button onClick={() => w.open({ kind: 'file', id: r.local_file_id, title: r.title })}>Open subject file</button>}
       <button onClick={edit}>Details</button>
       <button onClick={() => makeNote(w, { resource_id: id, anchor: chunk ? 'Page ' + chunk.page : stamp })}>＋ Linked note</button>
     </Title>

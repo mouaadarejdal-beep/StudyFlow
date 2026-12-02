@@ -191,12 +191,12 @@ def insert_task(db, wid, t):
     ).lastrowid
 
 
-def insert_note(db, wid, n):
+def insert_note(db, wid, n, *, schedule=True):
     for kind in ("concept", "resource"):
         ident = getattr(n, kind + "_id")
         if ident:
             scoped(db, wid, kind, ident)
-    return db.execute(
+    nid = db.execute(
         """INSERT INTO notes(wid,title,body,folder,tags,language,concept_id,resource_id,anchor) VALUES(?,?,?,?,?,?,?,?,?)""",
         (
             wid,
@@ -210,6 +210,11 @@ def insert_note(db, wid, n):
             n.anchor,
         ),
     ).lastrowid
+    if schedule:
+        from .disk import schedule_note
+
+        schedule_note(db, wid, nid)
+    return nid
 
 
 def decide(db, wid, pid, approve):

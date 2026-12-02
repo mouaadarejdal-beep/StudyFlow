@@ -4,6 +4,8 @@ import { api, companionAnswer, fileIdentity, openTab, persist, Row, stored, Tab,
 import { Ctx, Dialog, Empty, FormDialog, Item, makeNote, Markdown, newModule, newTask, Section, Title, useData, useW, Workspace } from './shared';
 import { Notebook, NoteEditor, Library, Reader } from './writing';
 import { NoteDraftStore, type StorageScope } from './noteDrafts';
+import { DiskViewer, SubjectFiles, SubjectHome } from './subjectFiles';
+import { readSubjectResume, saveSubjectResume, type FileView, type SubjectResume } from './subjectClient';
 import { editConcept, Learning, ConceptView, Knowledge, Revision, Exams, ExamView } from './study';
 import { Planner, Labs } from './labs';
 import { Glyph, Icon, IconButton, Overlay, Splitter } from './ui';
@@ -28,7 +30,7 @@ const emptyDraftSnapshot = () => 0;
 // A deep link should follow the current editor when the student navigates away.
 function syncEditorLink(wid: number, tab: Tab) {
   if (!location.hash.startsWith('#w/')) return;
-  const hash = tab.id && ['note','concept','resource'].includes(tab.kind) ? '#w/' + wid + '/' + tab.kind + '/' + tab.id : '';
+  const hash = tab.id && ['note','concept','resource','file'].includes(tab.kind) ? '#w/' + wid + '/' + tab.kind + '/' + tab.id : '';
   history.replaceState(history.state, '', location.pathname + location.search + hash);
 }
 
@@ -47,12 +49,16 @@ function App() {
     [motion, setMotion] = useState<Motion>(() => motionSetting(stored('motion.v1', 'System'))),
     [shortcut, setShortcut] = useState(() => stored<string>('palette-key.v1', 'Ctrl K') === 'Alt K' ? 'Alt K' : 'Ctrl K'),
     [model, setModel] = useState(''),
+    [homeOpen, setHomeOpen] = useState(() => !location.hash.startsWith('#w/')),
     [jump, setJump] = useState<{chunkId: number}>(),
     [ctx, select] = useState<Row>({}),
     [jid, setJob] = useState(0),
     [asking, askState] = useState({ prompt: '', role: 'Tutor', proposal: false, serial: 0 });
   const explorer = !focus && (narrow ? drawer === 'explorer' : panels.explorer);
-  const right = !focus && !!wid && (narrow ? drawer === 'companion' : panels.companion);
+  const storage = useData<StorageScope>('/storage');
+  const version = storage.value?.version;
+  const v4 = version === 4, atHome = v4 && homeOpen;
+  const right = !atHome && !focus && !!wid && (narrow ? drawer === 'companion' : panels.companion);
   const panel = (visible: boolean) => {
     if (visible) setFocus(false);
     if (narrow) setDrawer(visible ? 'companion' : '');
@@ -76,7 +82,11 @@ function App() {
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, [drawer, narrow, focus]);
   const [layout, setLayout] = useState(() => readEditors(wid));
-  const storage = useData<StorageScope>('/storage');
+  const [fileViews, setFileViews] = useState<Record<number, FileView>>({});
+  const [task, setTask] = useState<number | null>(null);
+  const [resumeReady, setResumeReady] = useState<number | null>(null);
+  const entering = useRef(0);
+  const subjects = useData<Row[]>(v4 ? '/subjects' : '', tick);
   const drafts = useMemo(() => storage.value ? new NoteDraftStore(storage.value) : undefined, [storage.value]);
   useSyncExternalStore(drafts?.subscribe || noDraftSubscription, drafts?.snapshot || emptyDraftSnapshot);
   useEffect(() => {
@@ -97,6 +107,11 @@ function App() {
   const [ai, setAI] = useState('Checking…');
   const active = layout.active;
   const reload = () => refresh(v => v + 1);
+  useEffect(() => {
+    if (!v4) return;
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, [v4]);
   const pending = !!data?.jobs_pending;
   useEffect(() => {
     if (!pending)
@@ -104,7 +119,7 @@ function App() {
     const t = setInterval(reload, 1500);
     return () => clearInterval(t);
   }, [pending, wid]);
-  const change = (id: number, tab?: Tab, syncLink = true) => {
+  const change = (id: number, tab?: Tab, syncLink = true, resume?: SubjectResume | null, page?: number) => {
     setMenu('');
     setPanels(readPanels(id));
     setDrawer('');
@@ -114,32 +129,63 @@ function App() {
     persist('workspace', id);
     select({});
     setJob(0);
-    const next = readEditors(id);
+    const next = resume ? { tabs: resume.tabs, active: resume.active } : readEditors(id);
     if (tab) {
       next.tabs = openTab(next.tabs, tab);
       next.active = tab;
     }
     if (syncLink) syncEditorLink(id, next.active);
     setLayout(next);
+    if (v4) {
+      const savedViews = resume?.files || {};
+      if (page && tab?.id && savedViews[tab.id]?.page !== page) savedViews[tab.id] = { page };
+      setFileViews(savedViews);
+      setTask(resume?.task || null);
+      setResumeReady(id);
+      setHomeOpen(false);
+    }
+  };
+  const enterSubject = async (id: number, tab?: Tab, page?: number) => {
+    const sequence = ++entering.current;
+    try {
+      const resume = v4 ? await readSubjectResume(id) : undefined;
+      if (entering.current === sequence) change(id, tab, !page, resume, page);
+    } catch (error) {
+      notice(String(error));
+    }
+  };
+  const showHome = () => {
+    entering.current++;
+    setHomeOpen(true);
+    setDrawer('');
+    setMenu('');
+    history.replaceState(history.state, '', location.pathname + location.search);
   };
   const open = (record: Tab, id?: number, chunkId?: number) => {
     const tab = {kind: record.kind, id: record.id, title: record.title};
-    syncEditorLink(id || wid, tab);
-    setJump(chunkId ? { chunkId } : undefined);
-    if (id && id !== wid) {
-      change(id, tab);
+    if (atHome || id && id !== wid) {
+      if (id || wid) void enterSubject(id || wid, tab);
       return;
     }
+    syncEditorLink(id || wid, tab);
+    setJump(chunkId ? { chunkId } : undefined);
     if (tabKey(active) !== tabKey(tab)) select({});
     setDrawer('');
     setMenu('');
     setLayout(old => ({ tabs: openTab(old.tabs, tab), active: tab }));
   };
   useEffect(() => {
-    if (list.value && (!wid || !spaces.some(w => w.id === wid)))
+    if (version && !v4 && list.value && (!wid || !spaces.some(w => w.id === wid)))
       change(spaces.find(w => !w.archived)?.id || spaces[0]?.id || 0, undefined, false);
-  }, [list.value]);
-  useEffect(() => { persist('tabs' + wid, layout); }, [wid, layout]);
+  }, [list.value, version]);
+  useEffect(() => {
+    if (version && !v4) persist('tabs' + wid, layout);
+  }, [wid, layout, version]);
+  useEffect(() => {
+    if (v4 && !atHome && wid && resumeReady === wid) {
+      saveSubjectResume(wid, { ...layout, files: fileViews, task }).catch(error => notice(String(error)));
+    }
+  }, [v4, atHome, wid, resumeReady, layout, fileViews, task]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     persist('theme', theme);
@@ -191,26 +237,32 @@ function App() {
     };
   }, [shortcut]);
   useEffect(() => {
+    if (!version) return;
+    let active = true;
     const follow = () => {
-      const m = location.hash.match(/^#w\/(\d+)\/(note|concept|resource)\/(\d+)$/);
+      const m = location.hash.match(/^#w\/(\d+)\/(note|concept|resource|file)\/(\d+)(?:\/p\/(\d+))?$/);
       if (!m)
         return;
-      const [, id, kind, key] = m;
-      api('/workspaces/' + id + '/' + ({ note: 'notes', concept: 'concepts', resource: 'resources' } as Record<string, string>)[kind] + '/' + key).then(r => { if (location.hash === m[0]) change(+id, { kind, id: +key, title: r.title }); }).catch(e => notice(String(e)));
+      const [, id, kind, key, page] = m;
+      if (kind === 'file' && !v4) return;
+      const routes: Record<string, string> = { note: 'notes', concept: 'concepts', resource: 'resources', file: 'disk' };
+      api('/workspaces/' + id + '/' + routes[kind] + '/' + key).then(r => {
+        if (active && location.hash === m[0]) void enterSubject(+id, { kind, id: +key, title: r.title }, kind === 'file' && page ? +page : undefined);
+      }).catch(e => { if (active) notice(String(e)); });
     };
     window.addEventListener('hashchange', follow);
     if (location.hash)
       follow();
-    return () => window.removeEventListener('hashchange', follow);
-  }, []);
+    return () => { active = false; window.removeEventListener('hashchange', follow); };
+  }, [version]);
   const error = (e: unknown) => notice(String(e));
   const createSpace = () => {
     setMenu('');
     form({
-      title: 'Create workspace',
-      submit: 'Create workspace',
+      title: v4 ? 'Create subject' : 'Create workspace',
+      submit: v4 ? 'Create subject' : 'Create workspace',
       fields: [
-        { name: 'name', label: 'Workspace name', required: true },
+        { name: 'name', label: v4 ? 'Subject name' : 'Workspace name', required: true },
         { name: 'template', label: 'Workspace type', options: templates },
         { name: 'structure', label: 'Starting structure', options: ['Blank', 'Include template notebook'] },
         { name: 'objective', label: 'Learning objective', type: 'textarea' },
@@ -221,7 +273,7 @@ function App() {
       save: async (v) => {
         const { structure, ...rest } = v;
         const r = await api('/workspaces', 'POST', { ...rest, starter: structure !== 'Blank', minutes: Number(v.minutes) });
-        change(r.id);
+        await enterSubject(r.id, v4 ? { kind: 'Subject files', title: 'Subject files' } : undefined);
         reload();
       }
     });
@@ -245,7 +297,10 @@ function App() {
     askState({ prompt, role, proposal, serial: Date.now() });
     panel(true);
   };
-  const w: Workspace = { drafts, wid, base, data: data || {}, tick, reload, open, form, error, job, select, ask };
+  const w: Workspace = { drafts, wid, base, data: data || {}, version, tick, reload, open, form, error, job, select, ask,
+    fileViews, task, setTask: v4 ? setTask : undefined,
+    setFileView: v4 ? (id, view) => setFileViews(old => ({ ...old, [id]: view })) : undefined,
+  };
   const manage = () => {
     if (!data)
       return;
@@ -297,7 +352,7 @@ function App() {
       className={['app', explorer ? 'with-explorer' : '', right ? 'with-ai' : '', focus ? 'focused' : ''].join(' ')}
       style={{ '--explorer': panels.explorerWidth + 'px', '--panel': panels.companionWidth + 'px' } as React.CSSProperties}>
       <header className="top">
-        <div className="brand"><Icon name="studio" /><span>StudyFlow <b>Studio{storage.value?.version === 3 ? ' V3' : ''}</b></span></div>
+        <div className="brand"><Icon name="studio" /><span>StudyFlow <b>Studio{version && version >= 3 ? ' V' + version : ''}</b></span></div>
         <span className="divider" />
         <span className="workspace-name" dir="auto">{data?.workspace.name}</span>
         <button className="searchbar" aria-label="Search workspace and commands" onClick={() => setPalette(true)}><Icon name="search"/><span>Search workspace</span><kbd>{shortcut}</kbd></button>
@@ -318,6 +373,7 @@ function App() {
       <aside className="side" aria-label="Workspace explorer" hidden={!explorer}>
         <div className="sidecontent">
         <header className="panel-title"><h2>Explorer</h2><IconButton name="view" label="Hide explorer" onClick={toggleExplorer}/></header>
+        {v4 && <button onClick={showHome}>University subjects</button>}
         <div className="switch">
           <button title="Switch workspace" onClick={() => setMenu(menu === 'spaces' ? '' : 'spaces')}>
             <b className="avatar">{data?.workspace.name.slice(0, 1) || 'S'}</b>
@@ -325,7 +381,8 @@ function App() {
             <Icon name="arrow" />
           </button>
         </div>
-        <button className="create" onClick={() => wid ? setMenu(menu === 'create' ? '' : 'create') : createSpace()}>＋ <span>Create</span></button>
+        <button className="create" onClick={() => wid && !atHome ? setMenu(menu === 'create' ? '' : 'create') : createSpace()}>＋ <span>Create</span></button>
+        {v4 && !atHome && <div className="navgroup"><button title="Subject files" onClick={() => open({ kind: 'Subject files', title: 'Subject files' })}><Icon name="explorer" />Subject files</button></div>}
         {groups.map(([label, links]) => <div className="navgroup" key={label}>
           <small>{label}</small>
           {links.map(name => <button
@@ -348,7 +405,7 @@ function App() {
         <Splitter label="Explorer width" value={panels.explorerWidth} min={180} max={360} direction={1} resize={v => setPanels(p => ({...p, explorerWidth:v}))}/>
       </aside>
       <main inert={narrow && !!drawer && !focus}>
-        <EditorTabs tabs={layout.tabs} active={active} open={open} dirty={isDirty} close={t => {
+        {!atHome && <EditorTabs tabs={layout.tabs} active={active} open={open} dirty={isDirty} close={t => {
           const index = layout.tabs.findIndex(x => tabKey(x) === tabKey(t));
           const tabs = layout.tabs.filter(x => tabKey(x) !== tabKey(t));
           const next = tabKey(active) === tabKey(t) ? tabs[Math.min(index, tabs.length - 1)] : active;
@@ -356,10 +413,12 @@ function App() {
           syncEditorLink(wid, next);
           setLayout({tabs, active: next});
           requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.editor-tab[aria-current]')?.focus());
-        }}/>
+        }}/>}
         <div className="canvas" tabIndex={-1} key={wid + tabKey(active)}>
           {drafts?.importError && <p className="warning" role="status">{drafts.importError} <button onClick={() => drafts.importLegacy()}>Retry draft import</button></p>}
-          {list.error || snapshot.error || storage.error ? <Empty>{list.error || snapshot.error || storage.error} <button onClick={storage.error ? () => location.reload() : reload}>Retry</button></Empty> : !list.value || !drafts ? <Empty>Opening workspace…</Empty> : !wid ? <>
+          {atHome ? (subjects.value ? <SubjectHome subjects={subjects.value} enter={id => void enterSubject(id)} create={createSpace} />
+            : <Empty>{subjects.error || 'Loading subjects…'} {subjects.error && <button onClick={reload}>Retry</button>}</Empty>) :
+            list.error || snapshot.error || storage.error ? <Empty>{list.error || snapshot.error || storage.error} <button onClick={storage.error ? () => location.reload() : reload}>Retry</button></Empty> : !list.value || !drafts ? <Empty>Opening workspace…</Empty> : !wid ? <>
             <Title eyebrow="Workspace explorer" title="Open your first workspace" />
             <Empty>Create a workspace to organize your first subject or project.<p><button className="primary" onClick={createSpace}>＋ Create workspace</button></p></Empty>
           </> : !data ? <p>Opening workspace…</p> : <View tab={active} manage={manage} jump={jump} />}
@@ -384,13 +443,13 @@ function App() {
           <label>Motion<select value={motion} onChange={e => setMotion(motionSetting(e.target.value))}>{motionModes.map(m => <option key={m}>{m}</option>)}</select></label>
           <button onClick={() => { setPanels(panelDefaults); setDrawer(''); setFocus(false); setMenu(''); }}>Reset workspace layout</button>
         </> : menu === 'spaces' ? <>
-          <h3>Workspaces</h3>
-          {spaces.map(s => <button key={s.id} onClick={() => change(s.id)}>{s.name}{s.archived ? ' · archived' : ''}</button>)}
-          <button onClick={createSpace}>＋ New workspace</button>
+          <h3>{v4 ? 'Subjects' : 'Workspaces'}</h3>
+          {spaces.map(s => <button key={s.id} onClick={() => void enterSubject(s.id)}>{s.name}{s.archived ? ' · archived' : ''}</button>)}
+          <button onClick={createSpace}>{v4 ? '＋ New subject' : '＋ New workspace'}</button>
         </> : menu === 'create' ? <>
           {[
-            ['Workspace', createSpace],
-            ['Module', () => newModule(w)],
+            [v4 ? 'Subject' : 'Workspace', createSpace],
+            [v4 ? 'Chapter' : 'Module', () => newModule(w)],
             ['Note', () => makeNote(w)],
             ['Resource', () => open({ kind: 'Library', title: 'Library' })],
             ['Code file', () => makeNote(w, {}, true)],
@@ -547,6 +606,8 @@ function View({ tab, manage, jump }: {
     case 'Notebook':
     case 'Code lab': return <Notebook code={tab.kind === 'Code lab'} />;
     case 'note': return <NoteEditor id={tab.id!} />;
+    case 'file': return <DiskViewer id={tab.id!} />;
+    case 'Subject files': return <SubjectFiles />;
     case 'Library': return <Library />;
     case 'resource': return <Reader id={tab.id!} jump={jump} />;
     case 'Learning path': return <Learning />;
@@ -562,16 +623,21 @@ function View({ tab, manage, jump }: {
     recent = d.concepts.filter((c: Row) => c.studied).sort((a: Row, b: Row) => b.studied.localeCompare(a.studied))[0],
     first = d.concepts[0], module = d.modules[0];
   const concept = recent || first;
+  const task = w.task ? d.tasks.find((item: Row) => item.id === w.task) : undefined;
   const start = () => concept ? w.open({kind:'concept', id:concept.id, title:concept.title})
     : module ? editConcept(w, module.id) : newModule(w);
   return <>
-    <Title eyebrow={d.workspace.template} title={d.workspace.name}><button onClick={manage}>Settings</button></Title>
+    <Title eyebrow={d.workspace.template} title={d.workspace.name}>
+      {w.version === 4 && <button onClick={() => w.open({ kind: 'Subject files', title: 'Subject files' })}>Subject files</button>}
+      <button onClick={manage}>Settings</button></Title>
+    {task && <Item title={task.title} detail="Resume task" icon="planner"
+      click={() => w.open({ kind: 'Planner', title: 'Planner' })} />}
     {d.workspace.objective && d.workspace.objective.trim() !== d.workspace.name.trim() && <p className="lead">{d.workspace.objective}</p>}
     <section className="study-next">
       <div className="next-icon"><Icon name={recent ? 'revision' : 'learning'}/></div>
       <div><h2>{concept?.title || module?.title || 'Build your learning path'}</h2>
-        <p>{recent ? 'Last studied · ' + recent.stage : first ? 'First concept in your learning path.' : module ? 'Add a concept to begin studying this module.' : 'Group the concepts you want to study into a module.'}</p>
-        <div className="actions"><button className="primary" onClick={start}>{recent ? 'Resume' : first ? 'Study concept' : module ? 'Add your first concept' : 'Add your first module'} <Icon name="arrow"/></button>
+        <p>{recent ? 'Last studied · ' + recent.stage : first ? 'First concept in your learning path.' : module ? 'Add a concept to begin studying this ' + (w.version === 4 ? 'chapter.' : 'module.') : 'Group the concepts you want to study into a ' + (w.version === 4 ? 'chapter.' : 'module.')}</p>
+        <div className="actions"><button className="primary" onClick={start}>{recent ? 'Resume' : first ? 'Study concept' : module ? 'Add your first concept' : 'Add your first ' + (w.version === 4 ? 'chapter' : 'module')} <Icon name="arrow"/></button>
           {!module && <button onClick={() => w.job({kind:'outline'})}>Generate a path</button>}
         </div>
       </div>
