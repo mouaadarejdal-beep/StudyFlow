@@ -2,7 +2,11 @@
 
 StudyFlow is a local computer science study workspace. V2 adds a React and TypeScript desktop interface and a FastAPI backend to the existing learning, assessment and document services. Notes, tasks, resources, saved lessons, objective grading, review scheduling, visualization and focus timers work offline. Generation uses your installed Qwen3:4b model through Ollama.
 
-![StudyFlow V2 showing a selected passage from a synthetic PDF in the local tutor composer](style-captures/pdf-companion.png)
+## 20-second demo: PDF → local Qwen → source evidence
+
+![Three captures from a real StudyFlow session, showing a PDF excerpt, a local Qwen prompt, and the answer with the source expanded](docs/media/local-qwen-demo.gif)
+
+Captured from a real run of StudyFlow V2 with Qwen3:4B via local Ollama and a synthetic two-page PDF. The clip shows the app’s **Sources used** panel, so the answer can be checked against the original passage.
 
 ## Quickstart: V2 on Linux
 
