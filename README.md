@@ -2,28 +2,26 @@
 
 StudyFlow is a local computer science study workspace. V2 adds a React and TypeScript desktop interface and a FastAPI backend to the existing learning, assessment and document services. Notes, tasks, resources, saved lessons, objective grading, review scheduling, visualization and focus timers work offline. Generation uses your installed Qwen3:4b model through Ollama.
 
-## Launch V2
+![StudyFlow V2 showing a selected passage from a synthetic PDF in the local tutor composer](style-captures/pdf-companion.png)
 
-On this Fedora machine the project-local Python environment, frontend packages and production bundle have been prepared. From a normal terminal run:
+## Quickstart: V2 on Linux
 
-```bash
-cd ~/StudyFlow
-./launch_v2.sh
-```
+**V2 is the version on the default branch.** The [V3 reliability work](https://github.com/mouaadarejdal-beep/StudyFlow/pull/1) and [V4 subject workspaces](https://github.com/mouaadarejdal-beep/StudyFlow/pull/2) are separate pull requests.
 
-Open **http://127.0.0.1:5173**. FastAPI listens at **127.0.0.1:8765**. The Vite frontend proxies API and event-stream requests. Ctrl+C stops both servers. The launcher uses a single inference worker. Run one V2 launcher per database.
-
-For a fresh checkout, use Python 3.13, Node 22.12+ and npm. Install packages in the project first:
+Install Python 3.13, Node.js 22.12+ with npm, and uv. From a fresh checkout:
 
 ```bash
-cd ~/StudyFlow
-test -x .venv-v2/bin/python || uv venv --python 3.13 .venv-v2
+git clone https://github.com/mouaadarejdal-beep/StudyFlow.git
+cd StudyFlow
+uv venv --python 3.13 .venv-v2
 uv pip install --python .venv-v2/bin/python -r requirements-v2.txt
 (cd frontend && npm ci && npm run build)
 ./launch_v2.sh
 ```
 
-Package installation needs a package index or local cache. Runtime uses local assets, SQLite and Ollama. Check `ollama list` for `qwen3:4b`. If your Ollama service is stopped, run `ollama serve` in another terminal.
+Open **http://127.0.0.1:5173**. The API uses loopback port 8765. Press Ctrl+C to stop the launcher. Use one launcher per database.
+
+The core workspace runs without Ollama: open a document, create a Markdown note, and reload to see it persist. For generation, install Ollama, pull `qwen3:4b` with `ollama pull qwen3:4b`, and make sure the Ollama service is running. In a workspace, import a PDF, select an excerpt and use **Explain selection**. Use the Companion to send a question grounded in the passage and inspect **Sources used**. The screenshot shows the selected excerpt in the composer, not a generated answer.
 
 ## Your existing workspace
 
